@@ -1,5 +1,9 @@
 # What changed
 
+## 1.10.2
+
+- **Settings > Arrangements Autofit goes through**, from 1 to 6
+
 ## 1.10.1
 
 - Cards can be dropped anywhere in another window. One that is showing the library turns to its workspace by itself; before, it ignored them

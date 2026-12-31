@@ -1700,6 +1700,8 @@ def do_settings(body):
             db["settings"]["open"] = body["open"]
         if body.get("drag") in ("picture", "outline"):
             db["settings"]["drag"] = body["drag"]
+        if body.get("fits") in range(1, 7):
+            db["settings"]["fits"] = int(body["fits"])
         if isinstance(body.get("loop"), bool):
             db["settings"]["loop"] = body["loop"]
         if isinstance(body.get("dblclick"), bool):

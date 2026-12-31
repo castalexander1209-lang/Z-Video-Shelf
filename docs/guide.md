@@ -42,7 +42,7 @@ Players show only their picture. Point at one to see its title and controls.
 | Play or pause everything | **Play all / Pause all** |
 | Mute or unmute everything | **Mute all / Unmute all**. Each video keeps its own volume |
 | Rewind or forward everything | Drag the slider at the top left or right. Every video moves by the same amount, up to five minutes |
-| Fit everything to the window | **Autofit**. Click it again for up to six arrangements, such as one large video with the rest beside it. The large one is the player you used last |
+| Fit everything to the window | **Autofit**. Click it again for up to six arrangements, such as one large video with the rest beside it. The large one is the player you used last. **Settings** has the number of arrangements it goes through |
 | Hide everything but the videos | **Full screen**. Touch the top edge with the mouse for the options, or press Esc to leave |
 
 **Players from websites** use the mouse themselves, so moving them takes one extra step. Drag the picture to move it, or click once to use the site's player. It can be dragged again after the mouse leaves it.

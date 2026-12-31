@@ -633,7 +633,7 @@ function autofit() {
   // The large one is the player that was used last.
   fitting = { ...fitting, main: panels.reduce((a, b) => +b.el.style.zIndex > +a.el.style.zIndex ? b : a) };
   const alike = (a, b) => a.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - b[i][k]) < W * .015)), now = panels.map(boxOf);
-  for (const [name] of FITS) { const boxes = arrangement(name); if (!seen.some(s => alike(s.boxes, boxes))) seen.push({ name, boxes }) }
+  for (const [name] of FITS) { if (seen.length >= (S.settings.fits || FITS.length)) break; const boxes = arrangement(name); if (!seen.some(s => alike(s.boxes, boxes))) seen.push({ name, boxes }) }
   let at = arranged || panels.some(p => p.max) ? 0 : (seen.findIndex(s => s.name === fitting.name) + 1) % seen.length; if (alike(seen[at].boxes, now)) at = (at + 1) % seen.length;
   fitting.name = seen[at].name; arranged = false; tile(); toast(seen.length > 1 ? `Autofit ${at + 1} of ${seen.length}: ${fitting.name.toLowerCase()}` : 'Fitted to the window');
 }
@@ -1267,7 +1267,7 @@ function openSettings() {
   const q = el('select'); q.setAttribute('aria-label', 'Best download quality');
   [[480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; q.append(o) });
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
-  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish', fits: 'Arrangements Autofit goes through' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -1284,6 +1284,7 @@ function openSettings() {
     el('h3', '', 'Library'), line('Show every item at once, without “Show more”', choice('showAll', [['off', 'Off'], ['on', 'On']], S.settings.showAll ? 'on' : 'off', v => v === 'on')), el('p', '', 'With thousands of items, scrolling and opening sections may get slower.'),
     el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
     line('Repeat videos when they finish', choice('loop', [['on', 'On'], ['off', 'Off']], S.settings.loop ? 'on' : 'off', v => v === 'on')),
+    line('Arrangements Autofit goes through', choice('fits', FITS.map((_, i) => [i + 1, i ? String(i + 1) : '1 (best fit only)']), S.settings.fits || FITS.length, Number)),
     line('Double-click a video to fill the workspace', choice('dblclick', [['on', 'On'], ['off', 'Off']], S.settings.dblclick === false ? 'off' : 'on', v => v === 'on')),
     line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),
     el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),
