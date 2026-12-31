@@ -266,13 +266,15 @@ async function rescan() { try { photos = (await api('scan')).photos; draw() } ca
 function draw() { drawSide(); drawTop(); if (view !== 'work') drawGrid() }
 function drawSide() {
   const side = $('side'), at = side.scrollTop;
+  // A drop is lost if the button under the mouse is replaced, so while dragging only the marking changes.
+  if (dragging && side.children.length) return side.querySelectorAll('.nav').forEach(b => { if (view === 'work') b.id === 'workNav' ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current') });
   const nav = (id, name, n) => { const b = btn('', () => go(id), 'nav'); b.append(el('span', '', name)); if (n != null) b.append(el('span', '', n)); if (view === id || id === 'src' && view.startsWith('src:')) b.setAttribute('aria-current', 'page'); return b };
   const head = (text, fn, label) => { const h = el('h2', '', text); if (fn) h.append(btn('+', fn, '', label)); return h };
   const brand = el('div', 'brand'), logo = el('img'); logo.src = '/icon.png'; logo.alt = ''; logo.width = 32; logo.height = 32; brand.append(logo, 'Z Video Shelf');
   // Drop a card on "Workspace" to open it, or hold it there to see the workspace and choose a spot.
-  const work = nav('work', 'Workspace', panels.length || null); let hold;
-  work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); hold ??= setTimeout(() => go('work'), 600) } };
-  work.ondragleave = () => { clearTimeout(hold); hold = null; work.classList.remove('drop') };
+  const work = nav('work', 'Workspace', panels.length || null); work.id = 'workNav'; let hold;
+  work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); if (view !== 'work') hold ??= setTimeout(() => go('work'), 600) } };
+  work.ondragleave = e => { if (work.contains(e.relatedTarget)) return; clearTimeout(hold); hold = null; work.classList.remove('drop') };
   work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
   const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
   out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
@@ -360,7 +362,7 @@ function tapped(ref, fn) { return () => { if (!selecting) return fn(); picked.ha
 function makeDraggable(c, t, pl) {
   c.draggable = true;
   c.ondragstart = e => { dragging = picked.has(t.ref) ? [...picked] : [t.ref]; e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('text/plain', t.title); e.dataTransfer.setData(CARDS, JSON.stringify(dragging)); dropping(true); tell('drag', { active: true }) };
-  c.ondragend = () => { dragging = null; dropping(false); tell('drag', { active: false }); document.querySelectorAll('.before,.drop').forEach(x => x.classList.remove('before', 'drop')); refresh().catch(() => { }) };
+  c.ondragend = () => { dragging = null; dropping(false); drawSide(); tell('drag', { active: false }); document.querySelectorAll('.before,.drop').forEach(x => x.classList.remove('before', 'drop')); refresh().catch(() => { }) };
   if (!pl) return;
   c.ondragover = e => { if (dragging && !dragging.includes(t.ref)) { e.preventDefault(); c.classList.add('before') } };
   c.ondragleave = () => c.classList.remove('before');
@@ -382,7 +384,7 @@ const visiting = e => started && !dragging && e.dataTransfer?.types.includes(CAR
 let turning = null;
 addEventListener('dragover', e => { if (!visiting(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (view !== 'work') turning ??= setTimeout(() => { turning = null; go('work') }, 350) });
 addEventListener('dragleave', e => { if (!e.relatedTarget) { clearTimeout(turning); turning = null } });
-addEventListener('drop', e => { if (!visiting(e)) return; clearTimeout(turning); turning = null; e.preventDefault(); if (view !== 'work') go('work'); dropCards(e) });
+addEventListener('drop', e => { if (e.defaultPrevented || !visiting(e)) return; clearTimeout(turning); turning = null; e.preventDefault(); if (view !== 'work') go('work'); dropCards(e) });
 const canGet = v => v.url && !v.hasFile && !v.clipOf && !S.jobs[v.id];
 /* Every view has the same menu; the ones without buttons on the card get those choices here too. */
 function fullMenu(t, pl) {
