@@ -144,6 +144,44 @@ class Details(unittest.TestCase):
         self.assertEqual(v["title"], "My own title")
 
 
+class PhoneRules(unittest.TestCase):
+    """What gets in through the private address, and what it may do."""
+
+    def request(self, host="pc.tail1.ts.net:8443", login="me@example.com", origin=None):
+        handler = object.__new__(z.Handler)
+        handler.headers = {k: v for k, v in (("Host", host), ("Tailscale-User-Login", login), ("Origin", origin)) if v is not None}
+        handler.server = type("Server", (), {"server_port": 8775})()
+        return handler
+
+    def setUp(self):
+        z.db["settings"]["phone"] = {"host": "pc.tail1.ts.net:8443", "login": "me@example.com"}
+        self.addCleanup(z.db["settings"].pop, "phone", None)
+
+    def test_only_the_owners_own_devices(self):
+        self.assertTrue(self.request().remote())
+        self.assertTrue(self.request(origin="https://pc.tail1.ts.net:8443").remote())
+        for bad in ({"login": None}, {"login": "friend@example.com"}, {"host": "other.ts.net:8443"}, {"origin": "https://evil.example"}):
+            self.assertFalse(self.request(**bad).remote(), bad)
+            self.assertFalse(self.request(**bad).local(), bad)
+        z.db["settings"].pop("phone")
+        self.assertFalse(self.request().local())
+
+    def test_a_phone_never_skips_the_password(self):
+        real, z.password_record = z.password_record, lambda: {"open": True}
+        self.addCleanup(setattr, z, "password_record", real)
+        self.assertFalse(self.request().unlocked())
+
+    def test_no_control_of_the_computer(self):
+        for name in ("pick", "pick-files", "add-paths", "add-folder", "tools", "signin", "players", "settings", "update-app", "phone",
+                     "password", "quit", "import", "window", "open-downloads", "startup", "setup"):
+            self.assertNotIn(name, z.PHONE_MAY)
+        self.assertTrue(z.PHONE_MAY <= {n[5:] for n in z.ACTIONS})
+
+    def test_needs_a_password_first(self):
+        with self.assertRaises(z.Problem):
+            z.do_phone({"on": True})
+
+
 class SignIn(unittest.TestCase):
     X = "https://x.com/ann/status/123"
     COOKIES = "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t1999999999\tname\tvalue\n"

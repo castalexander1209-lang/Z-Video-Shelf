@@ -113,7 +113,11 @@ def load():
             os.remove(os.path.join(THUMBS, name))
 
 
+changes = [0]  # goes up with every save, so open windows know when a phone changed something
+
+
 def save():
+    changes[0] += 1
     tmp = DB + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=1)
@@ -1596,6 +1600,8 @@ def do_settings(body):
     with lock:
         if body.get("quality") in (480, 720, 1080, 2160):
             db["settings"]["quality"] = body["quality"]
+        if isinstance(body.get("showAll"), bool):
+            db["settings"]["showAll"] = body["showAll"]
         if body.get("open") in ("workspace", "here"):
             db["settings"]["open"] = body["open"]
         if body.get("drag") in ("picture", "outline"):
@@ -1663,7 +1669,8 @@ def do_state(body):
         # Copied as text while locked, so nothing changes halfway through sending it.
         return json.loads(json.dumps({"items": items, "playlists": db["playlists"], "layouts": db["layouts"], "folders": db["folders"],
                 "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
-                "version": current_version(), "players": len(extra_players()), "signin": signin_ready() and db["settings"]["signin"] or "off", "hasPassword": bool(password_record().get("hash"))}))
+                "version": current_version(), "phone": dict(phone, on=bool(db["settings"].get("phone")), host=(db["settings"].get("phone") or {}).get("host", ""),
+                                                           installed=bool(tailscale()), startup=WINDOWS and os.path.exists(startup_shortcut())), "players": len(extra_players()), "signin": signin_ready() and db["settings"]["signin"] or "off", "hasPassword": bool(password_record().get("hash"))}))
 
 
 # ---------- updates ----------
@@ -1765,6 +1772,131 @@ def restart():
         os._exit(0)
 
 
+# ---------- phone ----------
+# The app itself only ever listens on this computer. Tailscale, a private network between the person's own devices,
+# passes a phone's requests on to it, encrypted, and says whose device they come from.
+
+PHONE_PORT = 8443
+phone = {"busy": False, "visit": "", "error": ""}
+phone_command = []
+PHONE_MAY = {"state", "add", "update", "retry", "delete", "restore", "player", "stream", "download", "cancel", "delete-file",
+             "looked", "scan", "photo-thumb", "playlist", "delete-playlist", "lock"}
+
+
+def tailscale():
+    places = [os.path.join(os.environ.get(k, "-"), "Tailscale", "tailscale.exe") for k in ("ProgramFiles", "ProgramFiles(x86)")]
+    return next((p for p in places if os.path.isfile(p)), None) or shutil.which("tailscale")
+
+
+def run_tailscale(*args, timeout=20):
+    return subprocess.run([tailscale()] + list(args), capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, creationflags=NO_WINDOW)
+
+
+def phone_identity():
+    """This computer's private address, and the account it belongs to."""
+    if not tailscale():
+        raise Problem("Tailscale isn't installed on this computer yet.")
+    try:
+        d = json.loads(run_tailscale("status", "--json").stdout.decode("utf-8", "replace"))
+        me = d["Self"]
+        name, login = me["DNSName"].rstrip("."), d["User"][str(me["UserID"])]["LoginName"]
+    except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired, OSError):
+        name = login = ""
+    if not name or not login or d.get("BackendState") != "Running":
+        raise Problem("Tailscale is installed but not signed in. Open Tailscale, sign in, then try again.")
+    return "%s:%d" % (name, PHONE_PORT), login
+
+
+def start_phone():
+    """Ask Tailscale to pass the private address on to this app. The first time, it wants approval on its website."""
+    try:
+        host, login = phone_identity()
+        p = subprocess.Popen([tailscale(), "serve", "--bg", "--https=%d" % PHONE_PORT, "http://127.0.0.1:%d" % serving[0]],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        phone_command[:] = [p]
+        said = ""
+        for raw in p.stdout:
+            said += raw.decode("utf-8", "replace")
+            m = re.search(r"https://login\.tailscale\.com/\S+", said)
+            phone["visit"] = m.group(0) if m else ""
+        if p.wait():
+            if phone["visit"]:
+                raise Problem("Tailscale is waiting for your approval. Approve it on its website, then turn this on again.")
+            raise Problem("Tailscale said: " + (said.strip()[-300:] or "it could not share the app."))
+        with lock:
+            db["settings"]["phone"] = {"host": host, "login": login}
+            save()
+        phone.update(error="", visit="")
+    except Problem as e:
+        phone["error"] = str(e)
+    except Exception as e:
+        phone["error"] = "Could not turn on phone access: %s" % e
+    finally:
+        phone["busy"] = False
+
+
+def resume_phone():
+    """After the computer starts, Tailscale may need a little longer to connect than this app."""
+    for _ in range(12):
+        phone["busy"] = True
+        start_phone()
+        if not phone["error"] or not db["settings"].get("phone"):
+            return
+        time.sleep(15)
+
+
+def do_phone(body):
+    if body.get("on"):
+        if not password_record().get("hash"):
+            raise Problem("Set a password first. Phone access needs one.")
+        if not phone["busy"]:
+            phone.update(busy=True, visit="", error="")
+            threading.Thread(target=start_phone, daemon=True).start()
+        return {"ok": True}
+    with lock:
+        db["settings"].pop("phone", None)
+        save()
+    for p in phone_command:
+        if p.poll() is None:
+            p.kill()
+    phone.update(busy=False, visit="", error="")
+    try:
+        if tailscale():
+            run_tailscale("serve", "--https=%d" % PHONE_PORT, "off")
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # requests are refused from now on in any case
+    if WINDOWS and body.get("startup") is not False:
+        start_with_windows(False)
+    return {"ok": True}
+
+
+def startup_shortcut():
+    return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Z Video Shelf.lnk")
+
+
+def start_with_windows(on):
+    if not WINDOWS:
+        return
+    if on:
+        make_shortcut(startup_shortcut(), "--background")
+    elif os.path.exists(startup_shortcut()):
+        os.remove(startup_shortcut())
+
+
+def do_startup(body):
+    start_with_windows(bool(body.get("on")))
+    return {"ok": True}
+
+
+def do_quit(body):
+    def leave():
+        time.sleep(0.6)
+        with lock:
+            os._exit(0)
+    threading.Thread(target=leave, daemon=True).start()
+    return {"ok": True}
+
+
 # ---------- password ----------
 # This locks the app. It does not encrypt the files on disk.
 
@@ -1794,11 +1926,20 @@ def set_password(password):
         json.dump(record, f)
 
 
+wrong = {"count": 0, "until": 0}
+
+
 def check_password(password):
+    if time.time() < wrong["until"]:
+        raise Problem("Too many wrong tries. Wait a minute, then try again.")
     r = password_record()
     if r.get("hash") and not hmac.compare_digest(hash_password(password, r["salt"]), r["hash"]):
+        wrong["count"] += 1
+        if wrong["count"] >= 8:
+            wrong.update(count=0, until=time.time() + 60)
         time.sleep(0.8)
         raise Problem("That password isn't right.")
+    wrong["count"] = 0
 
 
 def new_session():
@@ -1822,6 +1963,8 @@ def do_login(body):
 
 def do_password(body):
     check_password(str(body.get("old", "")))
+    if not body.get("password") and db["settings"].get("phone"):
+        raise Problem("Turn off phone access first. It needs a password.")
     set_password(str(body.get("password", "")))
     sessions.clear()
     return new_session()
@@ -1835,7 +1978,7 @@ def do_lock(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "looked": do_looked, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
@@ -1848,7 +1991,9 @@ ACTIONS = {"/api/" + k: f for k, f in {
 
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"), "/icon.png": ("icon.png", "image/png"),
-          "/favicon.ico": ("icon.ico", "image/x-icon")}
+          "/favicon.ico": ("icon.ico", "image/x-icon"), "/phone": ("phone.html", "text/html; charset=utf-8"),
+          "/phone.js": ("phone.js", "text/javascript; charset=utf-8"), "/phone.css": ("phone.css", "text/css; charset=utf-8"),
+          "/phone-icon.png": ("phone-icon.png", "image/png"), "/phone.webmanifest": ("phone.webmanifest", "application/manifest+json")}
 MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm", ".mkv": "video/webm",
                ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg",
                ".wav": "audio/wav", ".flac": "audio/flac", ".oga": "audio/ogg", ".ogv": "video/ogg", ".bmp": "image/bmp", ".avif": "image/avif", ".webp": "image/webp"}
@@ -1872,8 +2017,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def remote(self):
+        """Whether this comes from the person's own phone, through Tailscale.
+
+        Tailscale adds the account's name itself and removes any that a device tries to send. It sends none for visitors
+        from the public internet, so those are refused even if the address were ever made public.
+        """
+        p = db["settings"].get("phone")
+        if not p or self.server.server_port in media_ports or self.headers.get("Host") != p["host"]:
+            return False
+        return (hmac.compare_digest(self.headers.get("Tailscale-User-Login", "").encode("utf-8"), p["login"].encode("utf-8")) and
+                self.headers.get("Origin") in (None, "https://" + p["host"]))
+
     def local(self):
         """Refuse requests that other websites try to send to this app."""
+        if self.remote():
+            return True
         port = self.server.server_port
         origin = self.headers.get("Origin")
         home = serving[0] if serving else port
@@ -1892,7 +2051,7 @@ class Handler(BaseHTTPRequestHandler):
     def unlocked(self):
         r = password_record()
         if r.get("open"):
-            return True
+            return not self.remote()
         c = SimpleCookie(self.headers.get("Cookie", "")).get("zvs")
         return bool(c and c.value in sessions)
 
@@ -1908,6 +2067,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if self.server.server_port in media_ports and not re.match(r"/(?:media|stream|events)\b", path):
             return self.reply(404, {"error": "Not found"})
+        if path == "/" and self.remote():
+            path = "/phone"
         if path in STATIC:
             name, ctype = STATIC[path]
             with open(os.path.join(UI, name), "rb") as f:
@@ -1915,9 +2076,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             return self.reply(200, {"app": "z-video-shelf", "version": RUNNING})
         if path == "/api/auth":
-            return self.reply(200, {"ports": media_ports, "setup": not password_record(), "unlocked": bool(password_record()) and self.unlocked()})
+            return self.reply(200, {"ports": [] if self.remote() else media_ports, "setup": not password_record(), "unlocked": bool(password_record()) and self.unlocked()})
         if path == "/events":
-            return self.stay_open()
+            return self.reply(404, {"error": "Not found"}) if self.remote() else self.stay_open()
         if not self.unlocked():
             return self.reply(401, {"error": "Locked"})
         m = re.fullmatch(r"/stream/([0-9a-f]{32})/(\d+)(?:\.\w+)?", path)
@@ -1951,7 +2112,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             start = int(m.group(1))
             end = min(int(m.group(2) or start + CHUNK - 1), start + CHUNK - 1)
-            headers["Range"] = "bytes=%d-%d" % (start, end)
+            headers["Range"] = m.group(0) if self.remote() else "bytes=%d-%d" % (start, end)
         try:
             r = urllib.request.urlopen(urllib.request.Request(address, headers=headers), timeout=25)
         except urllib.error.HTTPError as e:
@@ -2003,7 +2164,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(416, extra=(("Content-Range", "bytes */%d" % size),))
                 # Short pieces, so many videos can play at once without using up
                 # the few connections a browser allows.
-                length = min(end - start + 1, CHUNK)
+                length = end - start + 1 if self.remote() else min(end - start + 1, CHUNK)
                 self.send_response(206)
                 self.send_header("Content-Range", "bytes %d-%d/%d" % (start, start + length - 1, size))
             for k, val in (("Content-Type", ctype), ("Content-Length", str(length)), ("Accept-Ranges", "bytes"),
@@ -2028,8 +2189,10 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             windows["open"] += 1
         try:
+            seen = changes[0]
             while True:
-                self.wfile.write(b":\n\n")
+                self.wfile.write(b"data: changed\n\n" if changes[0] != seen else b":\n\n")
+                seen = changes[0]
                 self.wfile.flush()
                 time.sleep(2)
         except OSError:
@@ -2104,6 +2267,9 @@ class Handler(BaseHTTPRequestHandler):
         if size > 30_000_000:
             return self.reply(413, {"error": "That is too large."})
         raw = self.rfile.read(size)
+        name = self.path[5:]
+        if self.remote() and name != "login" and name not in PHONE_MAY:
+            return self.reply(403, {"error": "That can only be done on the computer."})
         action = PUBLIC.get(self.path)
         if not action:
             if not self.unlocked():
@@ -2112,7 +2278,12 @@ class Handler(BaseHTTPRequestHandler):
         if not action:
             return self.reply(404, {"error": "Not found"})
         try:
-            result = action(json.loads(raw))
+            body = json.loads(raw)
+            if self.remote() and name == "lock":
+                c = SimpleCookie(self.headers.get("Cookie", "")).get("zvs")
+                sessions.discard(c.value if c else "")
+                return self.reply(200, {"ok": True})
+            result = action(body)
         except Problem as e:
             return self.reply(400, {"error": str(e)})
         except Exception as e:
@@ -2120,7 +2291,8 @@ class Handler(BaseHTTPRequestHandler):
         extra = ()
         if "_cookie" in result:
             result = dict(result)
-            extra = (("Set-Cookie", "zvs=%s; HttpOnly; SameSite=Strict; Path=/" % result.pop("_cookie")),)
+            extra = (("Set-Cookie", "zvs=%s; HttpOnly; SameSite=Strict; Path=/%s" % (
+                result.pop("_cookie"), "; Secure; Max-Age=43200" if self.remote() else "")),)
         self.reply(200, result, extra=extra)
 
 
@@ -2342,23 +2514,32 @@ def quiet_python():
     return exe if os.path.isfile(exe) else sys.executable
 
 
-def setup():
-    """Put a shortcut with the Z icon on the desktop, then start the app."""
-    script = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut("
-              "[IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'Z Video Shelf.lnk'));"
-              "$s.TargetPath=$env:ZVS_EXE;$s.Arguments='\"'+$env:ZVS_APP+'\"';"
+def make_shortcut(path, extra=""):
+    """Make a shortcut with the Z icon. Returns where it is, or None. "Desktop" finds the desktop by itself."""
+    script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;$p=$env:ZVS_LINK;"
+              "if($p -eq 'Desktop'){$p=[IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'Z Video Shelf.lnk')};"
+              "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);"
+              "$s.TargetPath=$env:ZVS_EXE;$s.Arguments='\"'+$env:ZVS_APP+'\" '+$env:ZVS_EXTRA;"
               "$s.WorkingDirectory=$env:ZVS_DIR;$s.IconLocation=$env:ZVS_ICON;$s.Save();$s.FullName")
-    app = os.path.abspath(__file__)
-    env = dict(os.environ, ZVS_EXE=quiet_python(), ZVS_APP=app, ZVS_DIR=HERE, ZVS_ICON=os.path.join(UI, "icon.ico"))
-    script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + script
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env, stdout=subprocess.PIPE)
+    env = dict(os.environ, ZVS_LINK=path, ZVS_EXE=quiet_python(), ZVS_APP=os.path.abspath(__file__), ZVS_EXTRA=extra,
+               ZVS_DIR=HERE, ZVS_ICON=os.path.join(UI, "icon.ico"))
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env, stdout=subprocess.PIPE, creationflags=NO_WINDOW)
+    if r.returncode:
+        return None
+    made = r.stdout.decode("utf-8", "replace").strip("\ufeff\r\n ")
     try:
-        Taskbar().label_shortcut(r.stdout.decode("utf-8", "replace").strip("\ufeff\r\n "))
+        Taskbar().label_shortcut(made)
     except Exception:
         pass  # the shortcut still works
-    print("Could not make the desktop shortcut, but the app still works." if r.returncode
-          else "A Z Video Shelf shortcut is now on your desktop.")
-    subprocess.Popen([quiet_python(), app], cwd=HERE)
+    return made
+
+
+def setup():
+    """Put a shortcut on the desktop, then start the app."""
+    made = make_shortcut("Desktop")
+    print("A Z Video Shelf shortcut is now on your desktop." if made
+          else "Could not make the desktop shortcut, but the app still works.")
+    subprocess.Popen([quiet_python(), os.path.abspath(__file__)], cwd=HERE)
 
 
 def watch_windows():
@@ -2366,7 +2547,8 @@ def watch_windows():
         time.sleep(2)
         with lock:
             busy = tools["busy"] or any(j["state"] in ("queued", "running") for j in jobs.values())
-            if windows["open"] <= 0 and time.time() - windows["since"] > 8 and not busy:
+            # With phone access on, it stays ready for the phone until the person quits it in Settings.
+            if not db["settings"].get("phone") and windows["open"] <= 0 and time.time() - windows["since"] > 8 and not busy:
                 os._exit(0)
 
 
@@ -2387,7 +2569,7 @@ def main():
         if server:
             break
         if already_running(port):
-            if show:
+            if show and "--background" not in sys.argv:
                 open_window("http://127.0.0.1:%d/" % port)
             return
         try:
@@ -2416,7 +2598,10 @@ def main():
     if show:
         if WINDOWS:
             threading.Thread(target=brand_windows, daemon=True).start()
-        if not again:
+        if db["settings"].get("phone") and not phone["busy"]:
+            phone["busy"] = True
+            threading.Thread(target=resume_phone, daemon=True).start()
+        if not again and "--background" not in sys.argv:
             open_window("http://127.0.0.1:%d/" % port)
         watch_windows()
     while True:

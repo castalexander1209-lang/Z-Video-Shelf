@@ -1,5 +1,11 @@
 # What changed
 
+## 1.9.0
+
+- Use your library on your iPhone, at home or away. Your computer does the work, and Tailscale connects the two privately. Off unless you turn it on in Settings
+- A setting to show every item at once, without Show more
+- The password screen pauses after several wrong tries
+
 ## 1.8.1
 
 - Each section stays where you left it when you go to another one and come back

@@ -18,6 +18,7 @@ Your own shelf for videos, audio and photos. Paste links and get cards you can c
 - **Clips.** Cut a piece out of a downloaded video or audio file. It gets its own card and file.
 - **Thumbnails you choose.** Pause a downloaded video and use that frame.
 - **Photos.** Show folders of pictures without moving them.
+- **On your iPhone too**, through a private connection to your computer.
 - **Color schemes**, ready-made or your own.
 - **A password** when the app opens, if you want one.
 - **Updates from inside the app.**
@@ -45,7 +46,7 @@ Everything personal is in a folder named `.z-video-shelf` in your user folder: y
 
 ## Privacy
 
-- The app only accepts connections from your own computer, and it sends no usage data.
+- The app only accepts connections from your own computer, and it sends no usage data. If you turn on phone access, it also accepts your own devices through your private Tailscale network, with a password.
 - It does contact the sites you add links from, to get previews and play videos. It contacts GitHub to check for updates each time you open it, and to get the download tools.
 - **The password locks the app. It does not encrypt files.** Someone using your Windows account could still open the folder above.
 

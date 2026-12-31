@@ -96,6 +96,24 @@ A clip is a separate file, so it keeps working after the original is deleted.
 
 Choose **Photos**, then a folder. Pictures stay where they are. JPG, PNG, GIF, WebP, AVIF and BMP are shown.
 
+## On your iPhone
+
+Your computer keeps the library and does the finding and downloading. The phone is a second screen for it, connected through [Tailscale](https://tailscale.com), a private network between your own devices.
+
+1. Install Tailscale on the computer and on the iPhone, and sign in to both with the same account.
+2. In the app on your computer, set a password if you haven't, then choose **Settings > Phone > Turn on**. The first time, Tailscale asks you to approve this on its website.
+3. On the iPhone, scan the code shown in Settings and open the page in Safari.
+4. Tap **Share**, then **Add to Home Screen**.
+
+On the phone, tap an item to play it. Swipe sideways for the next or previous one, and down to close. Hold an item for its menu. Links you add there appear on the computer too.
+
+- The computer has to be on and awake, with Tailscale connected on both devices. While phone access is on, the app keeps running after you close its window. **Settings > Phone > Quit** stops it.
+- Workspaces, clips, settings and adding files stay on the computer.
+- **Who can get in:** only devices signed in to your own Tailscale account, and only with the app's password. The app still listens only on your computer, and a phone can't change settings, read other files or install anything.
+- Some downloads, such as MKV files, may not play on an iPhone.
+
+To add a link from the Share menu, make a shortcut in Apple's Shortcuts app that opens `https://YOUR-ADDRESS:8443/?add=` followed by the shared link.
+
 ## Colors
 
 In **Settings**, pick a scheme or change any of the five colors to make your own. **Match Windows** follows your light or dark setting.

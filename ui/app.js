@@ -23,11 +23,11 @@ async function refresh() {
   clearTimeout(timer);
   S = await api('state'); if (!$('setDlg').open) paint(S.settings.theme); document.documentElement.style.setProperty('--round', (S.settings.corners || 0) + 'px');
   const jobs = Object.values(S.jobs);
-  const sig = JSON.stringify([S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
+  const sig = JSON.stringify([S.settings.showAll, S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
   document.querySelectorAll('[data-job]').forEach(e => { const j = S.jobs[e.dataset.job]; if (j && j.state === 'running') e.textContent = working(e.dataset.job, j) });
-  if ($('setDlg').open) drawTools(); makePictures();
-  if (S.tools.busy || jobs.some(j => j.state !== 'error') || S.items.some(v => v.status === 'pending'))
+  if ($('setDlg').open) { drawTools(); drawPhone() } makePictures();
+  if (S.tools.busy || S.phone?.busy || jobs.some(j => j.state !== 'error') || S.items.some(v => v.status === 'pending'))
     timer = setTimeout(() => refresh().catch(e => toast(e.message)), 1000);
 }
 
@@ -275,7 +275,7 @@ function drawSide() {
 }
 function drawTop() {
   const pl = playlist(), work = view === 'work', acts = [];
-  $('library').hidden = work; $('work').hidden = !work; $('search').hidden = $('selBtn').hidden = work;
+  $('library').hidden = work; $('app').classList.toggle('working', work); $('work').hidden = !work; $('search').hidden = $('selBtn').hidden = work;
   $('addBtn').hidden = work;
   const name = peers.size ? workName(mine) : 'Workspace'; document.title = peers.size ? name + ' - Z Video Shelf' : 'Z Video Shelf';
   $('heading').textContent = work ? name : view === 'photos' ? 'Photos' : pl ? pl.name : view.startsWith('tag:') ? view.slice(4) : (VIEWS.find(x => x[0] === view) || VIEWS[0])[1];
@@ -303,14 +303,20 @@ function drawTop() {
   const held = $('viewActs').querySelector('.shift input:active'); if (!held) $('viewActs').replaceChildren(...acts); labelPlay();
   $('stageEmpty').hidden = !!panels.length; $('app').classList.toggle('bare', work && document.fullscreenElement === document.documentElement);
 }
+const measure = new IntersectionObserver(seen => {
+  const now = seen.filter(e => e.isIntersecting).map(e => e.target), short = now.map(m => { const d = m.previousElementSibling; return !d.classList.contains('open') && d.scrollHeight <= d.clientHeight + 1 });
+  now.forEach((m, i) => { measure.unobserve(m); m.style.visibility = ''; m.hidden = short[i] });
+}, { root: $('library'), rootMargin: '600px' });
 function drawGrid() {
   look ??= { ...defaults, ...S.settings.view };
   const all = current(), pl = playlist(), g = $('grid'), list = look.hide && view !== 'photos' ? all.filter(t => t.pic || (t.v && t.v.status === 'pending')) : all;
   const make = view === 'photos' ? photoTile : { details: card, pictures: pictureTile, names: nameRow }[look.mode];
   g.className = view === 'photos' ? 'photos' : look.mode; g.style.setProperty('--size', gridSize(look.size)); drawViewBar(all.length - list.length);
-  g.replaceChildren(...list.slice(0, shown || PAGE).map(t => view === 'photos' ? photoTile(t, list) : make(t, pl, list)));
-  $('more').replaceChildren(...(list.length > (shown || PAGE) ? [btn('Show more', () => { shown = (shown || PAGE) + PAGE; drawGrid() })] : []));
-  g.querySelectorAll('[data-more]').forEach(m => { const d = m.previousElementSibling; if (!d.classList.contains('open') && d.scrollHeight <= d.clientHeight + 1) m.hidden = true });
+  const limit = S.settings.showAll ? Infinity : shown || PAGE;
+  g.replaceChildren(...list.slice(0, limit).map(t => view === 'photos' ? photoTile(t, list) : make(t, pl, list)));
+  $('more').replaceChildren(...(list.length > limit ? [btn('Show more', () => { shown = (shown || PAGE) + PAGE; drawGrid() })] : []));
+  // Whether a description needs "Show more" is only measured for cards that come into view, because measuring is slow.
+  measure.disconnect(); g.querySelectorAll('[data-more]').forEach(m => { m.style.visibility = 'hidden'; measure.observe(m) });
   $('count').textContent = list.length ? list.length + (view === 'photos' ? (list.length === 1 ? ' photo' : ' photos') : list.length === 1 ? ' item' : ' items') : '';
   const e = $('empty'); e.hidden = !!list.length; e.replaceChildren();
   if (!list.length) {
@@ -1131,7 +1137,7 @@ function openSettings() {
   const q = el('select'); q.setAttribute('aria-label', 'Best download quality');
   [[480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; q.append(o) });
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
-  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -1145,15 +1151,52 @@ function openSettings() {
   b.replaceChildren(el('h3', '', 'Colors'), colorSettings(), el('h3', '', 'Downloads'), line('Best quality', q),
     line('Saved in ' + S.settings.downloadDir, btn('Open', () => act('open-downloads')), btn('Change…', async () => { try { const path = await pickFolder('Choose a download folder'); if (path) { await act('settings', { path }); openSettings() } } catch (e) { toast(e.message) } })), t,
     el('h3', '', 'Password'), el('p', '', 'This locks the app. It doesn’t encrypt files, so someone using your Windows account could still open downloads from their folder.'), pw,
+    el('h3', '', 'Library'), line('Show every item at once, without “Show more”', choice('showAll', [['off', 'Off'], ['on', 'On']], S.settings.showAll ? 'on' : 'off', v => v === 'on')), el('p', '', 'With thousands of items, scrolling and opening sections may get slower.'),
     el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
     line('Double-click a video to fill the workspace', choice('dblclick', [['on', 'On'], ['off', 'Off']], S.settings.dblclick === false ? 'off' : 'on', v => v === 'on')),
     line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),
     el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),
     signinPart(),
+    phonePart(),
     el('h3', '', 'Site players'), line(S.players ? S.players + ' extra site players added' : 'Add players for more sites from a file', btn('Choose a file…', () => $('playersFile').click())),
     el('h3', '', 'Updates'), line('Version ' + S.version, btn('Check for updates', async () => { if (await checkUpdate(true)) { $('setDlg').close(); installUpdate() } })),
     el('h3', '', 'First version'), line('Bring in a list from the old Video Shelf', btn('Choose its folder…', async () => { try { const path = await pickFolder('Choose the old Video Shelf folder'); if (path) { const r = await api('import', { path }); await refresh(); toast('Added ' + r.added) } } catch (e) { toast(e.message) } })));
   drawTools(); if (!$('setDlg').open) $('setDlg').showModal();
+}
+/* ---------- phone ---------- */
+/* A QR code (version 5, low error correction, one fixed mask), enough for an address of up to 106 characters. */
+function qr(text) {
+  const bytes = [...new TextEncoder().encode(text)], N = 37, D = 108, E = 26; if (bytes.length > 106) return null;
+  const bits = []; const put = (v, n) => { for (let i = n - 1; i >= 0; i--) bits.push(v >> i & 1) }; put(4, 4); put(bytes.length, 8); bytes.forEach(b => put(b, 8)); put(0, Math.min(4, D * 8 - bits.length)); while (bits.length % 8) bits.push(0);
+  const data = []; for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(''), 2)); for (let i = 0; data.length < D; i++) data.push(i % 2 ? 0x11 : 0xEC);
+  const exp = [], log = []; for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x > 255) x ^= 0x11D } const mul = (a, b) => a && b ? exp[(log[a] + log[b]) % 255] : 0;
+  let gen = [1]; for (let i = 0; i < E; i++) { const g = Array(gen.length + 1).fill(0); gen.forEach((c, k) => { g[k] ^= c; g[k + 1] ^= mul(c, exp[i]) }); gen = g }
+  const rest = [...data, ...Array(E).fill(0)]; for (let i = 0; i < D; i++) { const f = rest[i]; if (f) gen.forEach((c, k) => { rest[i + k] ^= mul(c, f) }) } const all = [...data, ...rest.slice(D)];
+  const m = Array.from({ length: N }, () => Array(N).fill(null)), set = (r, c, v) => { if (r >= 0 && c >= 0 && r < N && c < N) m[r][c] = v };
+  for (const [r0, c0] of [[0, 0], [0, N - 7], [N - 7, 0]]) for (let r = -1; r < 8; r++) for (let c = -1; c < 8; c++) { const d = Math.max(Math.abs(r - 3), Math.abs(c - 3)); set(r0 + r, c0 + c, d < 4 && d !== 2 ? 1 : 0) }
+  for (let r = -2; r < 3; r++) for (let c = -2; c < 3; c++) m[30 + r][30 + c] = Math.max(Math.abs(r), Math.abs(c)) === 1 ? 0 : 1;
+  for (let i = 8; i < N - 8; i++) m[6][i] = m[i][6] = i % 2 ? 0 : 1; m[N - 8][8] = 1;
+  let f = 1 << 3; let rem = f << 10; for (let i = 14; i >= 10; i--) if (rem >> i & 1) rem ^= 0x537 << (i - 10); const fmt = (f << 10 | rem) ^ 0x5412, F = i => fmt >> i & 1;
+  for (let i = 0; i < 6; i++) { m[i][8] = F(i); m[8][5 - i] = F(9 + i) } m[7][8] = F(6); m[8][8] = F(7); m[8][7] = F(8); for (let i = 0; i < 8; i++) m[8][N - 1 - i] = F(i); for (let i = 8; i < 15; i++) m[N - 15 + i][8] = F(i);
+  let k = 0; for (let c = N - 1, up = true; c > 0; c -= 2, up = !up) { if (c === 6) c--; for (let i = 0; i < N; i++) { const r = up ? N - 1 - i : i; for (const x of [c, c - 1]) if (m[r][x] === null) { const b = k < all.length * 8 ? all[k >> 3] >> (7 - k % 8) & 1 : 0; k++; m[r][x] = b ^ ((r + x) % 2 === 0 ? 1 : 0) } } }
+  const cv = el('canvas', 'qr'), S = 6; cv.width = cv.height = (N + 8) * S; const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = '#000'; m.forEach((row, r) => row.forEach((v, c) => { if (v) g.fillRect((c + 4) * S, (r + 4) * S, S, S) })); return cv;
+}
+function phonePart() {
+  const box = el('div'); box.id = 'phone'; box.append(el('h3', '', 'Phone')); const body = el('div'); body.id = 'phoneBody'; box.append(body); setTimeout(drawPhone); return box;
+}
+function drawPhone() {
+  const b = $('phoneBody'), p = S.phone; if (!b || !p) return; const sig = JSON.stringify([p, S.hasPassword]); if (b.dataset.sig === sig) return; b.dataset.sig = sig;
+  const line = (text, ...x) => { const d = el('div', 'line'); d.append(el('span', '', text), ...x); return d }, url = 'https://' + p.host, set = body => act('phone', body).then(drawPhone);
+  if (p.on && !p.busy) {
+    const start = el('input'); start.type = 'checkbox'; start.checked = p.startup; start.onchange = () => act('startup', { on: start.checked }); const l = el('label', 'check'); l.append(start, 'Start with Windows, without a window');
+    b.replaceChildren(line('On, for your own devices only', btn('Turn off', () => set({ on: false }))), ...(p.error ? [el('p', 'err', p.error)] : []), el('p', '', 'On your iPhone, open Tailscale and connect. Then scan this with the camera, or open the address in Safari. To keep it as an app, tap Share, then Add to Home Screen.'), qr(url) || '', line(url, btn('Copy', () => navigator.clipboard.writeText(url).then(() => toast('Copied')))),
+      el('p', '', 'The app now keeps running after you close its window, so your phone can reach it. Your computer has to be on and awake.'), l, line('Stop the app completely', btn('Quit', async () => { if (await ask('Quit Z Video Shelf?', 'Your phone can’t reach it until you open it again.', null, [['Quit', true]])) { await api('quit').catch(() => { }); closeWindow() } })));
+    return;
+  }
+  const steps = el('p', '', 'Use your library on your iPhone, at home or away. Your computer does the work, and Tailscale, a free private network between your own devices, connects the two. Nothing is opened to the internet.');
+  if (p.busy) b.replaceChildren(steps, line(p.visit ? 'Tailscale needs your approval, once. After approving, come back here.' : 'Setting up…', ...(p.visit ? [btn('Approve in the browser', () => window.open(p.visit, '_blank', 'noopener'), 'btn go')] : []), btn('Cancel', () => set({ on: false }))));
+  else if (!p.installed) b.replaceChildren(steps, line('1. Install Tailscale on this computer and on your iPhone, and sign in to both with the same account.', btn('Get Tailscale', () => window.open('https://tailscale.com/download', '_blank', 'noopener'))), line('2. Then come back here.', btn('Check again', async () => { await refresh(); drawPhone(); if (!S.phone.installed) toast('Tailscale isn’t installed here yet.') })));
+  else b.replaceChildren(steps, ...(p.error ? [el('p', 'err', p.error)] : []), line(S.hasPassword ? 'Off' : 'Set a password below first. Phone access needs one.', ...(S.hasPassword ? [btn('Turn on', () => set({ on: true }), 'btn go')] : [])));
 }
 function signinSettings() { openSettings(); $('signin').scrollIntoView({ block: 'center' }) }
 function signinPart() {
@@ -1188,7 +1231,8 @@ async function begin() { $('gate').hidden = true; $('app').hidden = false; await
 }
 (async () => {
   const a = await (await fetch('/api/auth')).json(); ports = a.ports || []; nextPort = Math.floor(Math.random() * (ports.length || 1));
-  new EventSource(through('/events'));
+  // Says so when anything was saved, for instance from a phone.
+  let soon; new EventSource(through('/events')).onmessage = () => { if (!started) return; clearTimeout(soon); soon = setTimeout(() => refresh().catch(() => { }), 300) };
   if (a.unlocked) return begin();
   $('gate').hidden = false; $('gateAgain').hidden = $('gateSkip').hidden = !a.setup;
   $('gateText').textContent = a.setup ? 'Choose a password. You’ll type it each time you open the app.' : 'Type your password to open your library.';
