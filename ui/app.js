@@ -78,7 +78,7 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'bye') { peers.delete(d.from); return started && drawTop() }
   if (d.what === 'who' && started) tell('here', { to: d.from });
   if (d.n) {
-    const was = peers.get(d.from); peers.set(d.from, { n: d.n, group: d.group, part: d.part, view: d.view, dpr: d.dpr, on: d.on, loud: d.loud });
+    const was = peers.get(d.from); if (!was) watchFor(d.from); peers.set(d.from, { n: d.n, group: d.group, part: d.part, view: d.view, dpr: d.dpr, on: d.on, loud: d.loud });
     if (started && (!was || was.n !== d.n || was.group !== d.group || was.part !== d.part)) drawTop(); else if (started) labelPlay();
   }
   if (!started) return;
@@ -101,6 +101,9 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'open') { ghost({}); refresh().then(() => { go('work'); loadPanels(d.panels) }) }
 };
 addEventListener('pagehide', () => tell('bye'));
+/* A closing window can't always say so. But each holds a lock for as long as it exists, and the others wait for it. */
+navigator.locks?.request('zvs-' + me, () => new Promise(() => { }));
+const watchFor = id => navigator.locks?.request('zvs-' + id, () => { if (peers.delete(id) && started) drawTop() });
 /* Handing a dragged player over. While the button is down only the first window hears the mouse, so on release it
    offers the player to all, and whichever window the mouse turns out to be over claims it. That needs no screen
    coordinates, which can't be relied on between monitors with different scaling. */
