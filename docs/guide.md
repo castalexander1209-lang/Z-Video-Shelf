@@ -15,20 +15,37 @@ If a card has no picture or title, choose **Try again**, or fill it in with **Ed
 
 ## The workspace
 
-Click a thumbnail to play it. Then:
+Click a thumbnail to play it, or drag its card onto **Workspace** in the side menu. Hold it there a moment to see the workspace and choose a spot. You can also drag cards into a workspace in another window.
+
+Players show only their picture. Point at one to see its title and controls.
 
 | To do this | Do this |
 | --- | --- |
-| Move a player | Drag its title bar |
-| Resize it | Drag any edge or corner |
-| Fill the workspace | Double-click the title bar |
-| Move or resize by keyboard | Select the player, then use the arrow keys, or Shift with the arrow keys |
+| Play or pause one | Click the picture |
+| Move it | Drag the picture |
+| Resize it | Drag any edge or corner. It keeps its proportions |
+| Fill the workspace | Double-click it |
+| Use the keyboard | Select the player. Space plays, arrow keys move, and Shift with the arrow keys resizes |
+| Change speed, repeat, make a clip, use a frame | **⋯** on the player |
 | Play or pause everything | **Play all / Pause all** |
 | Line everything up again | **Tidy up** |
-| Send everything to a new window | **Pop out** |
-| Send one player elsewhere | **Move to…** on that player |
+| Hide everything but the videos | **Full screen**. Touch the top edge with the mouse for the options, or press Esc to leave |
 
-**Layouts** saves which players are open, their positions and sizes, and the point each one is at. Saving under an existing name replaces it.
+**Players from websites** use the mouse themselves, so moving them takes one extra step. Drag the picture to move it, or click once to use the site's player. It can be dragged again after the mouse leaves it.
+
+### Several windows and monitors
+
+Under **Windows**:
+
+- **Extend this workspace** adds another window to the same workspace. If you allow it to manage windows, the new one goes straight to your other monitor. Play all and layouts cover every window.
+- **Start a separate workspace** opens an independent one.
+- **Move everything to a new window** pops out what is open.
+
+Drag a player past the edge of one window and drop it in another. A dashed outline shows where it will land.
+
+### Layouts
+
+**Layouts** saves which players are open, where they are, in which window, and the point each one is at. Opening it brings back any extra windows it needs. Saving under an existing name replaces it.
 
 ## Playlists that play in order
 
@@ -40,7 +57,7 @@ The first download offers to fetch yt-dlp and FFmpeg (about 230 MB) and checks t
 
 ## Clips
 
-1. Open a downloaded video or audio file and click **Clip**.
+1. Open a downloaded video or audio file, then choose **⋯ > Make a clip**.
 2. Set the start and end. **Set here** uses the current point, or type a time such as `1:23.5`.
 3. **Preview**, then **Save clip**.
 
@@ -49,6 +66,10 @@ A clip is a separate file, so it keeps working after the original is deleted.
 ## Photos
 
 Choose **Photos**, then a folder. Pictures stay where they are. JPG, PNG, GIF, WebP, AVIF and BMP are shown.
+
+## Colors
+
+In **Settings**, pick a scheme or change any of the five colors to make your own. **Match Windows** follows your light or dark setting.
 
 ## Password
 

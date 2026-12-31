@@ -4,7 +4,7 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const btn = (text, fn, cls = 'btn', label) => { const b = el('button', cls, text); b.type = 'button'; b.onclick = fn; if (label) { b.setAttribute('aria-label', label); b.title = label } return b };
 
 let S = { items: [], playlists: [], layouts: [], folders: [], settings: {}, jobs: {}, tools: {} };
-let photos = [], view = 'all', shown = 0, selecting = false, dragging = null, lastSig = '', timer;
+let photos = [], view = 'all', shown = 0, selecting = false, dragging = null, lastSig = '', timer, anyOn = false;
 const open = new Set(), picked = new Set();
 const PAGE = 120;
 
@@ -21,7 +21,7 @@ const act = async (name, body) => { try { const d = await api(name, body); await
 
 async function refresh() {
   clearTimeout(timer);
-  S = await api('state');
+  S = await api('state'); if (!$('setDlg').open) paint(S.settings.theme);
   const jobs = Object.values(S.jobs);
   const sig = JSON.stringify([S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
@@ -32,38 +32,69 @@ async function refresh() {
 }
 
 /* ---------- several windows ---------- */
-/* Each window has its own workspace. They share one library and can pass players to each other. */
-const channel = new BroadcastChannel('zvs'), me = crypto.randomUUID(), peers = new Map(); let myNumber = 0;
-const tell = (what, extra) => channel.postMessage({ what, from: me, n: myNumber, ...extra });
-const workName = n => 'Workspace ' + n;
+/* A workspace can cover several windows, called its screens. Every window shares one library, and players can be
+   dragged from one window to another. */
+const channel = new BroadcastChannel('zvs'), me = crypto.randomUUID(), peers = new Map();
+let started = false, mine = { n: 0, group: crypto.randomUUID(), part: 0 };
+const tell = (what, extra) => channel.postMessage({ what, from: me, ...mine, view: viewport(), on: anyOn, ...extra });
+const team = () => [{ id: me, ...mine }, ...[...peers].map(([id, p]) => ({ id, ...p })).filter(p => p.group === mine.group)].sort((a, b) => a.part - b.part);
+const workName = p => { const all = [...peers.values(), mine].filter(x => x.group === p.group); return 'Workspace ' + p.n + (all.length > 1 ? ', screen ' + (all.map(x => x.part).sort((a, b) => a - b).indexOf(p.part) + 1) : '') };
+const otherWindows = () => [...peers].sort((a, b) => a[1].n - b[1].n || a[1].part - b[1].part);
+
+/* Where this window's contents sit on the desktop. The frame's size is learned from the mouse. */
+let frame = null;
+addEventListener('pointermove', e => { if (e.isTrusted) frame = [e.screenX - e.clientX - screenX, e.screenY - e.clientY - screenY] }, true);
+function viewport() { const side = (outerWidth - innerWidth) / 2, f = frame || [side, outerHeight - innerHeight - side]; return { x: screenX + f[0], y: screenY + f[1], w: innerWidth, h: innerHeight } }
+
 channel.onmessage = ({ data: d }) => {
   if (d.to && d.to !== me) return;
   if (d.what === 'lock' || (d.what === 'unlocked' && !$('gate').hidden)) return location.reload();
   if (d.what === 'bye') { peers.delete(d.from); return started && drawTop() }
-  if (d.what === 'who' && myNumber) tell('here', { to: d.from });
-  if (d.n) { const known = peers.get(d.from); peers.set(d.from, d.n); if (known !== d.n && started) drawTop() }
+  if (d.what === 'who' && started) tell('here', { to: d.from });
+  if (d.n) {
+    const was = peers.get(d.from); peers.set(d.from, { n: d.n, group: d.group, part: d.part, view: d.view, on: d.on });
+    if (started && (!was || was.n !== d.n || was.group !== d.group || was.part !== d.part)) drawTop(); else if (started) labelPlay();
+  }
   if (!started) return;
   if (d.what === 'updating') return waitForUpdate(d.version);
   if (d.what === 'changed') refresh().catch(() => { });
   if (d.what === 'free') freeFile(d.id, true);
-  if (d.what === 'open') refresh().then(() => { d.panels.forEach(x => thing(x.ref) && addPanel(x.ref, x)); go('work') });
+  if (d.what === 'drag') dropping(d.active);
+  if (d.what === 'ghost') ghost(d.rect);
+  if (d.what === 'control' && d.group === mine.group) panels.forEach(p => control(p, d.go));
+  if (d.what === 'collect') tell('collected', { to: d.from, ...snapshot() });
+  if (d.what === 'collected') collected.push(d);
+  if (d.what === 'load') { [...panels].forEach(closePanel); refresh().then(() => { loadPanels(d.panels); go('work') }) }
+  if (d.what === 'open') { ghost(); refresh().then(() => { go('work'); loadPanels(d.panels) }) }
 };
 addEventListener('pagehide', () => tell('bye'));
-let started = false;
-async function joinWindows() {
+async function joinWindows(as) {
   tell('who'); await new Promise(r => setTimeout(r, 250));
-  const used = new Set(peers.values()); myNumber = 1; while (used.has(myNumber)) myNumber++;
+  if (as) mine = as; else { const used = new Set([...peers.values()].map(p => p.n)); mine.n = 1; while (used.has(mine.n)) mine.n++ }
   started = true; tell('here');
+  let last = ''; setInterval(() => { const v = JSON.stringify(viewport()); if (v !== last) { last = v; tell('here') } }, 700);
 }
-const otherWindows = () => [...peers].sort((a, b) => a[1] - b[1]);
 /* What a player needs to carry on in another window. */
-function packed(p) { return { ref: p.ref, queue: p.queue, i: p.i, time: position(p) || 0, paused: p.on === false, rect: { x: p.x, y: p.y, w: p.w, h: p.h } } }
-async function newWindow(list) { try { await api('window', { panels: list }); return true } catch (e) { toast(e.message) } }
+const packed = p => ({ ref: p.ref, queue: p.queue, i: p.i, time: position(p) || 0, paused: p.on === false, rect: { x: p.x, y: p.y, w: p.w, h: p.h } });
+const alone = p => { const { rect, ...x } = packed(p); return x };
+async function newWindow(list, more) { try { await api('window', { panels: list, ...more }); return true } catch (e) { toast(e.message) } }
 async function popOut() { const all = [...panels]; if (await newWindow(all.map(packed))) all.forEach(closePanel) }
+async function extend() {
+  // With permission, the new window can go straight to a monitor this workspace isn't using yet.
+  let bounds; const parts = team();
+  try {
+    if (screen.isExtended && window.getScreenDetails) {
+      const d = await getScreenDetails(), used = parts.map(p => p.id === me ? viewport() : p.view);
+      const free = d.screens.find(s => !used.some(v => { const x = v.x + v.w / 2, y = v.y + v.h / 2; return x >= s.left && x < s.left + s.width && y >= s.top && y < s.top + s.height }));
+      if (free) bounds = { x: free.availLeft, y: free.availTop, w: free.availWidth, h: free.availHeight };
+    }
+  } catch { }
+  if (await newWindow([], { as: { n: mine.n, group: mine.group, part: Math.max(...parts.map(p => p.part)) + 1 }, bounds }))
+    toast(bounds ? 'This workspace now covers another monitor. Drag players across.' : 'Move the new window to your other monitor, then drag players across.');
+}
 function sendMenu(anchor, p) {
-  const alone = () => { const { rect, ...x } = packed(p); return x };
-  menu(anchor, ['Move this player to', ...otherWindows().map(([id, n]) => [workName(n), () => { tell('open', { to: id, panels: [alone()] }); closePanel(p) }]),
-    ['A new window', async () => { if (await newWindow([alone()])) closePanel(p) }]]);
+  menu(anchor, ['Move this player to', ...otherWindows().map(([id, w]) => [workName(w), () => { tell('open', { to: id, panels: [alone(p)] }); closePanel(p) }]),
+    ['A new window', async () => { if (await newWindow([alone(p)])) closePanel(p) }]]);
 }
 function setWide(on) { $('app').classList.toggle('wide', on); $('sideBtn').textContent = on ? 'Show menu' : 'Hide menu' }
 $('sideBtn').onclick = () => setWide(!$('app').classList.contains('wide'));
@@ -151,7 +182,12 @@ function drawSide() {
   const nav = (id, name, n) => { const b = btn('', () => go(id), 'nav'); b.append(el('span', '', name)); if (n != null) b.append(el('span', '', n)); if (view === id) b.setAttribute('aria-current', 'page'); return b };
   const head = (text, fn, label) => { const h = el('h2', '', text); if (fn) h.append(btn('+', fn, '', label)); return h };
   const brand = el('div', 'brand'), logo = el('img'); logo.src = '/icon.png'; logo.alt = ''; logo.width = 32; logo.height = 32; brand.append(logo, 'Z Video Shelf');
-  const out = [brand, nav('work', 'Workspace', panels.length || null), ...VIEWS.map(([id, name, f]) => nav(id, name, S.items.filter(f).length)), nav('photos', 'Photos', photos.length)];
+  // Drop a card on "Workspace" to open it, or hold it there to see the workspace and choose a spot.
+  const work = nav('work', 'Workspace', panels.length || null); let hold;
+  work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); hold ??= setTimeout(() => go('work'), 600) } };
+  work.ondragleave = () => { clearTimeout(hold); hold = null; work.classList.remove('drop') };
+  work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
+  const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, S.items.filter(f).length)), nav('photos', 'Photos', photos.length)];
   out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
   S.playlists.forEach(p => {
     const b = nav('pl:' + p.id, p.name, p.refs.length);
@@ -170,20 +206,19 @@ function drawTop() {
   const pl = playlist(), work = view === 'work', acts = [];
   $('library').hidden = work; $('work').hidden = !work; $('search').hidden = $('selBtn').hidden = work;
   $('addBtn').hidden = work || view === 'photos';
-  const name = peers.size ? workName(myNumber) : 'Workspace'; document.title = peers.size ? name + ' - Z Video Shelf' : 'Z Video Shelf';
+  const name = peers.size ? workName(mine) : 'Workspace'; document.title = peers.size ? name + ' - Z Video Shelf' : 'Z Video Shelf';
   $('heading').textContent = work ? name : view === 'photos' ? 'Photos' : pl ? pl.name : view.startsWith('tag:') ? view.slice(4) : (VIEWS.find(x => x[0] === view) || VIEWS[0])[1];
   if (work) {
     $('count').textContent = '';
     const lay = btn('Layouts', () => menu(lay, [
-      panels.length && ['Save this layout…', saveLayout],
-      ...S.layouts.flatMap(l => [['Open “' + l.name + '”', () => openLayout(l)],
-        ['Open “' + l.name + '” in a new window', () => newWindow(l.panels.map(({ ref, time, paused, ...rect }) => ({ ref, time, paused, rect })))]]),
+      (panels.length || team().length > 1) && ['Save this layout…', saveLayout],
+      ...S.layouts.flatMap(l => [['Open “' + l.name + '”', () => openLayout(l)], ['Open “' + l.name + '” in a new window', () => newWindow([], { layout: l.id })]]),
       ...S.layouts.map(l => ['Delete “' + l.name + '”', async () => { if (await ask('Delete the layout “' + l.name + '”?', 'Your videos stay in the library.', null, [['Delete', true]])) act('delete-layout', { id: l.id }) }]),
       !panels.length && !S.layouts.length && 'Open some videos, then save how they are arranged.']));
-    acts.push(lay, btn('New workspace', () => newWindow([])));
-    if (panels.length) acts.push(btn('Pop out', popOut));
-    if (panels.length) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.unshift(b) }
-    if (panels.length) acts.push(btn('Tidy up', () => { arranged = false; tile() }), btn('Close all', () => { [...panels].forEach(closePanel) }));
+    const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], panels.length && ['Move everything to a new window', popOut]]));
+    if (panels.length || team().length > 1) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.push(b) }
+    acts.push(lay, win); if (panels.length) acts.push(btn('Tidy up', () => { arranged = false; tile() }));
+    acts.push(btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', bareScreen)); if (panels.length) acts.push(btn('Close all', () => { [...panels].forEach(closePanel) }));
   }
   if (pl) {
     const m = btn('More', () => menu(m, [
@@ -194,7 +229,7 @@ function drawTop() {
   }
   if (view === 'photos') { const f = btn('Folders', () => folderMenu(f)); acts.push(f) }
   $('viewActs').replaceChildren(...acts); labelPlay();
-  $('stageEmpty').hidden = !!panels.length;
+  $('stageEmpty').hidden = !!panels.length; $('app').classList.toggle('bare', work && document.fullscreenElement === document.documentElement);
 }
 function drawGrid() {
   const list = current(), pl = playlist(), g = $('grid');
@@ -217,13 +252,24 @@ function picture(src) { const i = el('img'); i.src = src; i.alt = ''; i.loading 
 function tapped(ref, fn) { return () => { if (!selecting) return fn(); picked.has(ref) ? picked.delete(ref) : picked.add(ref); drawGrid() } }
 function makeDraggable(c, t, pl) {
   c.draggable = true;
-  c.ondragstart = e => { dragging = picked.has(t.ref) ? [...picked] : [t.ref]; e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('text/plain', t.title) };
-  c.ondragend = () => { dragging = null; document.querySelectorAll('.before,.drop').forEach(x => x.classList.remove('before', 'drop')); refresh().catch(() => { }) };
+  c.ondragstart = e => { dragging = picked.has(t.ref) ? [...picked] : [t.ref]; e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('text/plain', t.title); e.dataTransfer.setData(CARDS, JSON.stringify(dragging)); dropping(true); tell('drag', { active: true }) };
+  c.ondragend = () => { dragging = null; dropping(false); tell('drag', { active: false }); document.querySelectorAll('.before,.drop').forEach(x => x.classList.remove('before', 'drop')); refresh().catch(() => { }) };
   if (!pl) return;
   c.ondragover = e => { if (dragging && !dragging.includes(t.ref)) { e.preventDefault(); c.classList.add('before') } };
   c.ondragleave = () => c.classList.remove('before');
   c.ondrop = e => { e.preventDefault(); const r = dragging; dragging = null; const rest = pl.refs.filter(x => !r.includes(x)); rest.splice(rest.indexOf(t.ref), 0, ...r); act('playlist', { id: pl.id, refs: rest }) };
 }
+/* Cards can be dropped on a workspace in any window. Players must not catch the mouse meanwhile. */
+const CARDS = 'application/x-z-video-shelf';
+const dropping = on => $('stage').classList.toggle('dropping', on);
+function dropCards(e) {
+  let refs; try { refs = JSON.parse(e.dataTransfer.getData(CARDS)) } catch { return }
+  refs = refs.filter(r => typeof r === 'string' && thing(r)).slice(0, 12); const s = $('stage').getBoundingClientRect(), w = refs.length > 1 ? .28 : .36, h = w * s.width * 9 / 16 / s.height;
+  refs.forEach((ref, i) => addPanel(ref, panels.length || refs.length === 1 ? { rect: { x: (e.clientX - s.left) / s.width - w / 2 + i * .03, y: (e.clientY - s.top) / s.height - h / 2 + i * .04, w, h } } : {}));
+  drawTop(); drawSide();
+}
+$('work').ondragover = e => { if (e.dataTransfer.types.includes(CARDS)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } };
+$('work').ondrop = e => { e.preventDefault(); dropCards(e) };
 function card(t, pl, list) {
   const v = t.v, c = el('article', 'card' + (picked.has(t.ref) ? ' sel' : ''));
   const start = tapped(t.ref, () => v ? play([t.ref]) : openViewer(t.ref, list));
@@ -259,14 +305,14 @@ function card(t, pl, list) {
 }
 function cardMenu(t, pl) {
   const v = t.v, move = by => { const r = [...pl.refs], i = r.indexOf(t.ref), n = i + by; if (n < 0 || n >= r.length) return; r.splice(i, 1); r.splice(n, 0, t.ref); act('playlist', { id: pl.id, refs: r }) };
-  return [...otherWindows().map(([id, n]) => ['Open in ' + workName(n), () => { tell('open', { to: id, panels: [{ ref: t.ref }] }); toast('Opened in ' + workName(n)) }]),
+  return [...otherWindows().map(([id, w]) => ['Open in ' + workName(w), () => { tell('open', { to: id, panels: [{ ref: t.ref }] }); toast('Opened in ' + workName(w)) }]),
     ['Open in a new window', () => newWindow([{ ref: t.ref }])],
     ['Add to playlist…', () => choosePlaylist([t.ref])],
     pl && ['Move earlier', () => move(-1)], pl && ['Move later', () => move(1)],
     pl && ['Remove from this playlist', () => act('playlist', { id: pl.id, refs: pl.refs.filter(r => r !== t.ref) })],
     v && [v.watched ? 'Mark as not watched' : 'Mark as watched', () => act('update', { id: v.id, watched: !v.watched })],
     v && ['Open the website', () => window.open(v.url, '_blank', 'noopener')],
-    v && v.clipOf && item(v.clipOf) && ['Open the full video here', () => { addPanel('v:' + v.clipOf, { time: v.start }); go('work') }],
+    v && v.clipOf && item(v.clipOf) && ['Open the full video here', () => { go('work'); addPanel('v:' + v.clipOf, { time: v.start }) }],
     v && v.hasFile && !v.clipOf && ['Delete the downloaded file…', async () => { if (await ask('Delete the downloaded file?', 'The card stays, and you can download it again.', null, [['Delete file', true]])) { freeFile(v.id); act('delete-file', { id: v.id }) } }],
     v && ['Remove from library…', () => removeItem(v)]].filter(Boolean);
 }
@@ -300,72 +346,123 @@ function choosePlaylist(refs, then = () => { }) {
 }
 
 /* ---------- workspace ---------- */
+/* A panel is nothing but its picture. Its place is kept as fractions of the stage, and the picture is fitted inside
+   that place at its own proportions. The title and controls lie on top while the mouse is over it. */
 const stage = $('stage'), panels = []; let arranged = false, topZ = 1;
 const GRIPS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
-const place = p => Object.assign(p.el.style, { left: p.x * 100 + '%', top: p.y * 100 + '%', width: p.w * 100 + '%', height: p.h * 100 + '%' });
+function boxOf(p) {
+  const W = stage.clientWidth, H = stage.clientHeight, a = p.max ? { x: 0, y: 0, w: 1, h: 1 } : p, bw = a.w * W, bh = a.h * H;
+  if (!p.ratio) return { l: a.x * W, t: a.y * H, w: bw, h: bh };
+  const w = Math.min(bw, bh * p.ratio), h = w / p.ratio; return { l: a.x * W + (bw - w) / 2, t: a.y * H + (bh - h) / 2, w, h };
+}
+function place(p) { if (!stage.clientWidth) return; const b = boxOf(p); Object.assign(p.el.style, { left: b.l + 'px', top: b.t + 'px', width: b.w + 'px', height: b.h + 'px' }); p.el.classList.toggle('small', b.w < 330) }
+function setBox(p, b) { const W = stage.clientWidth, H = stage.clientHeight; Object.assign(p, { x: b.l / W, y: b.t / H, w: b.w / W, h: b.h / H }); place(p) }
+/* ratio is width divided by height; null lets the panel be any shape. */
+function setRatio(p, ratio) { if (p.dead || ratio === p.ratio || (ratio !== null && !(ratio > 0 && isFinite(ratio)))) return; p.ratio = ratio; arranged ? place(p) : tile() }
 const raise = p => { p.el.style.zIndex = ++topZ };
+new ResizeObserver(() => arranged ? panels.forEach(place) : tile()).observe(stage);
 
 function play(refs, inOrder) {
-  refs = refs.filter(thing); if (!refs.length) return;
-  if (inOrder) addPanel(refs[0], { queue: refs });
-  else {
-    const fresh = refs.filter(r => !panels.some(p => p.ref === r && !p.queue)), room = fresh.slice(0, 12);
-    if (!fresh.length) raise(panels.find(p => p.ref === refs[0]));
-    room.forEach(r => addPanel(r));
-    if (fresh.length > 12) toast('Opened the first 12. More than that at once gets very slow.');
-  }
-  go('work');
+  refs = refs.filter(thing); if (!refs.length) return; go('work');
+  if (inOrder) return void addPanel(refs[0], { queue: refs });
+  const fresh = refs.filter(r => !panels.some(p => p.ref === r && !p.queue));
+  if (!fresh.length) raise(panels.find(p => p.ref === refs[0]));
+  fresh.slice(0, 12).forEach(r => addPanel(r));
+  if (fresh.length > 12) toast('Opened the first 12. More than that at once gets very slow.');
 }
 function addPanel(ref, { queue, rect, i = 0, time = 0, paused = false } = {}) {
-  const p = { ref, queue, i, time, paused, x: 0, y: 0, w: .42, h: .46 };
+  const p = { ref, queue, i, time, paused, x: 0, y: 0, w: .4, h: .4, ratio: 16 / 9 };
   p.el = el('section', 'panel'); p.bar = el('div', 'bar'); p.screen = el('div', 'screen'); p.el.tabIndex = 0;
-  p.el.append(p.bar, p.screen, ...GRIPS.map(g => { const e = el('div', 'grip ' + g); e.onpointerdown = ev => grab(ev, p, g); return e }));
-  p.bar.onpointerdown = e => { if (!e.target.closest('button')) grab(e, p, 'move') };
-  p.bar.ondblclick = e => { if (!e.target.closest('button')) p.el.classList.toggle('max') };
-  p.el.addEventListener('pointerdown', () => raise(p), true);
+  p.el.append(p.screen, p.bar, ...GRIPS.map(g => { const e = el('div', 'grip ' + g); e.onpointerdown = ev => grab(ev, p, g); return e }));
+  p.el.onpointerdown = e => { raise(p); if (!e.target.closest('button,input,.grip,.ctl')) grab(e, p, 'move') };
+  p.el.ondblclick = e => { if (!e.target.closest('button,input,.ctl')) fill(p) };
+  // An embedded player gets the mouse after a click, and gives it back when the mouse leaves.
+  p.el.onpointerleave = () => p.el.classList.remove('live');
   p.el.onkeydown = e => {
-    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-    if (!d || e.target !== p.el) return; e.preventDefault(); arranged = true;
-    if (e.shiftKey) { p.w = Math.min(1 - p.x, Math.max(.15, p.w + d[0] * .02)); p.h = Math.min(1 - p.y, Math.max(.15, p.h + d[1] * .02)) }
-    else { p.x = Math.min(1 - p.w, Math.max(0, p.x + d[0] * .02)); p.y = Math.min(1 - p.h, Math.max(0, p.y + d[1] * .02)) }
-    place(p) };
+    if (e.target !== p.el) return;
+    if (e.key === ' ') { e.preventDefault(); return void control(p, !p.on) }
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
+    e.preventDefault(); arranged = true; const b = boxOf(p);
+    if (e.shiftKey) { const k = 1 + (d[0] || -d[1]) * .05; if (b.w * k > 120) { b.w *= k; b.h *= k } } else { b.l += d[0] * 15; b.t += d[1] * 15 }
+    setBox(p, inReach(b)) };
   panels.push(p); stage.append(p.el); raise(p);
-  if (rect) { Object.assign(p, rect); arranged = true; place(p) }
+  if (rect) { p.x = rect.x; p.y = rect.y; p.w = rect.w; p.h = rect.h; arranged = true; place(p) }
   else if (!arranged) tile();
   else { const n = panels.length % 6; p.x = .05 + n * .05; p.y = .05 + n * .06; place(p) }
-  show(p); return p;
+  show(p); drawTop(); drawSide(); return p;
 }
-function closePanel(p) { clearTimeout(p.timer); p.dead = true; p.stopPreview?.(); p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) arranged = false; else if (!arranged) tile(); drawSide(); drawTop() }
+function loadPanels(list) {
+  let gone = 0;
+  list.forEach(x => {
+    if (!thing(x.ref)) return gone++;
+    let rect = x.rect;
+    if (x.desk) { const v = viewport(), s = stage.getBoundingClientRect(); rect = { x: (x.desk.l - v.x - s.left) / s.width, y: (x.desk.t - v.y - s.top) / s.height, w: x.desk.w / s.width, h: x.desk.h / s.height } }
+    addPanel(x.ref, { ...x, rect }) });
+  drawTop(); drawSide(); if (gone) toast(gone + (gone === 1 ? ' item is' : ' items are') + ' no longer in your library.');
+}
+function closePanel(p) {
+  if (p.dead) return; clearTimeout(p.timer); p.dead = true; if (clipper?.p === p) closeClipper();
+  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) arranged = false; else if (!arranged) tile(); drawSide(); drawTop();
+}
+function fill(p) { p.max = !p.max; raise(p); place(p) }
+/* Rows of pictures, each at its own proportions, as large as they fit. */
 function tile() {
-  const n = panels.length; if (!n) return;
-  const W = stage.clientWidth || innerWidth - 220, H = stage.clientHeight || innerHeight - 65; let best = [0, 1];
-  for (let c = 1; c <= n; c++) { const r = Math.ceil(n / c), w = Math.min(W / c, (H / r - 34) * 16 / 9); if (w > best[0]) best = [w, c] }
-  const c = best[1], r = Math.ceil(n / c), gx = 6 / W, gy = 6 / H;
-  panels.forEach((p, i) => { const row = Math.floor(i / c), inRow = row === r - 1 ? n - c * (r - 1) : c; Object.assign(p, { x: (i % c) / inRow + gx, y: row / r + gy, w: 1 / inRow - 2 * gx, h: 1 / r - 2 * gy }); p.el.classList.remove('max'); place(p) });
+  const n = panels.length, W = stage.clientWidth, H = stage.clientHeight, gap = 6; if (!n || !W) return;
+  const rs = panels.map(p => p.ratio || 1), total = rs.reduce((a, b) => a + b); let best = null;
+  for (let count = 1; count <= n; count++) {
+    const rows = [[]]; let sum = 0;
+    rs.forEach((r, i) => { if (rows.length < count && rows.at(-1).length && sum + r / 2 > total * rows.length / count) rows.push([]); rows.at(-1).push(i); sum += r });
+    const hs = rows.map(row => (W - gap * (row.length + 1)) / row.reduce((a, i) => a + rs[i], 0)), k = Math.min(1, (H - gap * (rows.length + 1)) / hs.reduce((a, b) => a + b));
+    const area = rows.reduce((a, row, j) => a + (hs[j] * k) ** 2 * row.reduce((x, i) => x + rs[i], 0), 0);
+    if (!best || area > best.area) best = { area, rows, hs: hs.map(h => h * k) };
+  }
+  let t = (H - best.hs.reduce((a, b) => a + b) - gap * (best.rows.length - 1)) / 2;
+  best.rows.forEach((row, j) => { const h = best.hs[j]; let l = (W - row.reduce((a, i) => a + rs[i] * h, 0) - gap * (row.length - 1)) / 2;
+    row.forEach(i => { panels[i].max = false; setBox(panels[i], { l, t, w: rs[i] * h, h }); l += rs[i] * h + gap }); t += h + gap });
+}
+/* Some of the picture always stays where it can be grabbed. */
+const inReach = b => { const W = stage.clientWidth, H = stage.clientHeight; b.l = Math.min(W - 40, Math.max(40 - b.w, b.l)); b.t = Math.min(H - 40, Math.max(40 - b.h, b.t)); return b };
+function ghost(d) {
+  const g = $('ghost'); g.hidden = !d; if (!d) return;
+  const v = viewport(), s = stage.getBoundingClientRect(); Object.assign(g.style, { left: d.l - v.x - s.left + 'px', top: d.t - v.y - s.top + 'px', width: d.w + 'px', height: d.h + 'px' });
 }
 function grab(e, p, how) {
-  if (e.button || p.el.classList.contains('max')) return;
-  e.preventDefault(); p.el.focus({ preventScroll: true }); const t = e.currentTarget; t.setPointerCapture(e.pointerId); stage.classList.add('moving');
-  const W = stage.clientWidth, H = stage.clientHeight, o = { l: p.x * W, t: p.y * H, r: (p.x + p.w) * W, b: (p.y + p.h) * H }, sx = e.clientX, sy = e.clientY;
-  const others = panels.filter(q => q !== p), xs = [0, W, ...others.flatMap(q => [q.x * W, (q.x + q.w) * W])], ys = [0, H, ...others.flatMap(q => [q.y * H, (q.y + q.h) * H])];
+  if (e.button || (p.max && how !== 'move') || document.fullscreenElement === p.el) return;
+  e.preventDefault(); e.stopPropagation(); raise(p); p.el.focus({ preventScroll: true });
+  const W = stage.clientWidth, H = stage.clientHeight, o = boxOf(p), sx = e.clientX, sy = e.clientY, r = p.ratio, el = p.el;
+  const near = panels.filter(q => q !== p).map(boxOf), xs = [0, W, ...near.flatMap(b => [b.l, b.l + b.w])], ys = [0, H, ...near.flatMap(b => [b.t, b.t + b.h])];
   const snap = (v, at) => { let b = v, d = 9; at.forEach(a => { if (Math.abs(a - v) < d) { d = Math.abs(a - v); b = a } }); return b };
-  t.onpointermove = m => {
-    arranged = true; const dx = m.clientX - sx, dy = m.clientY - sy; let { l, t: tp, r, b } = o;
+  let moved = false, target = null;
+  const deskBox = (m, b) => { const s = stage.getBoundingClientRect(); return { l: m.screenX - m.clientX + s.left + b.l, t: m.screenY - m.clientY + s.top + b.t, w: b.w, h: b.h } };
+  const move = m => {
+    const dx = m.clientX - sx, dy = m.clientY - sy;
+    if (!moved) { if (Math.hypot(dx, dy) < 5 || p.max) return; moved = true; arranged = true; el.setPointerCapture(e.pointerId); stage.classList.add('moving') }
     if (how === 'move') {
-      const w = r - l, h = b - tp; l += dx; tp += dy;
-      const s = snap(l, xs), s2 = snap(l + w, xs), u = snap(tp, ys), u2 = snap(tp + h, ys);
-      l = s !== l ? s : s2 - w; tp = u !== tp ? u : u2 - h;
-      // Always keep part of the title bar in reach.
-      l = Math.min(W - 80, Math.max(80 - w, l)); tp = Math.min(H - 34, Math.max(0, tp)); r = l + w; b = tp + h;
-    } else {
-      if (how.includes('e')) r = Math.min(W, Math.max(l + 220, snap(r + dx, xs)));
-      if (how.includes('w')) l = Math.max(0, Math.min(r - 220, snap(l + dx, xs)));
-      if (how.includes('s')) b = Math.min(H, Math.max(tp + 150, snap(b + dy, ys)));
-      if (how.includes('n')) tp = Math.max(0, Math.min(b - 150, snap(tp + dy, ys)));
+      const b = { l: o.l + dx, t: o.t + dy, w: o.w, h: o.h }, outside = m.clientX < 0 || m.clientY < 0 || m.clientX >= innerWidth || m.clientY >= innerHeight;
+      const over = outside && otherWindows().find(([, w]) => m.screenX >= w.view.x && m.screenX < w.view.x + w.view.w && m.screenY >= w.view.y && m.screenY < w.view.y + w.view.h);
+      if (target && (!over || over[0] !== target.id)) tell('ghost', { to: target.id });
+      target = over ? { id: over[0], desk: deskBox(m, b) } : null; if (target) tell('ghost', { to: target.id, rect: target.desk });
+      el.classList.toggle('leaving', !!target);
+      const l = snap(b.l, xs), rr = snap(b.l + b.w, xs), t = snap(b.t, ys), bb = snap(b.t + b.h, ys);
+      b.l = l !== b.l ? l : rr - b.w; b.t = t !== b.t ? t : bb - b.h; return setBox(p, target ? b : inReach(b));
     }
-    Object.assign(p, { x: l / W, y: tp / H, w: (r - l) / W, h: (b - tp) / H }); place(p) };
-  t.onpointerup = t.onpointercancel = () => { t.onpointermove = t.onpointerup = t.onpointercancel = null; stage.classList.remove('moving') };
+    const E = how.includes('e'), Wst = how.includes('w'), S = how.includes('s'), N = how.includes('n');
+    let w = E ? snap(o.l + o.w + dx, xs) - o.l : Wst ? o.l + o.w - snap(o.l + dx, xs) : o.w, h = S ? snap(o.t + o.h + dy, ys) - o.t : N ? o.t + o.h - snap(o.t + dy, ys) : o.h;
+    if (r) { // keep the proportions, following whichever direction was pulled further
+      const byWidth = (E || Wst) && (!(S || N) || Math.abs(w - o.w) >= Math.abs(h - o.h) * r);
+      w = Math.max(byWidth ? w : h * r, 120, 70 * r); h = w / r;
+    } else { w = Math.max(w, 200); h = Math.max(h, 120) }
+    setBox(p, inReach({ l: Wst ? o.l + o.w - w : o.l, t: N ? o.t + o.h - h : o.t, w, h }));
+  };
+  const up = m => {
+    removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
+    stage.classList.remove('moving'); el.classList.remove('leaving');
+    if (target) { tell('ghost', { to: target.id }); if (m.type === 'pointerup') { tell('open', { to: target.id, panels: [{ ...alone(p), desk: target.desk }] }); return closePanel(p) } setBox(p, o) }
+    if (!moved && how === 'move' && m.type === 'pointerup' && !e.target.closest('.bar')) tap(p);
+  };
+  addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
 }
+function tap(p) { if (p.screen.querySelector('video')) control(p, !p.on); else if (p.screen.querySelector('iframe')) p.el.classList.add('live') }
 /* Clicking inside an embedded player should bring its panel forward too. */
 addEventListener('blur', () => setTimeout(() => { const p = panels.find(p => p.el.contains(document.activeElement)); if (p) raise(p) }));
 
@@ -382,39 +479,70 @@ function control(p, go) {
 }
 /* Seconds into the video, or null when the site doesn't say. */
 function position(p) { const m = p.screen.querySelector('video'); if (m) return m.readyState ? m.currentTime : p.want || 0; return p.screen.querySelector('iframe') ? p.at ?? null : 0 }
-const setOn = (p, on) => { p.on = on; labelPlay() };
-function labelPlay() { const b = $('playAll'); if (b) b.textContent = panels.some(p => p.on) ? 'Pause all' : 'Play all' }
+const setOn = (p, on) => { p.on = on; p.el.classList.toggle('on', on); labelPlay() };
+const teamOn = () => panels.some(p => p.on) || team().some(w => w.id !== me && w.on);
+function labelPlay() {
+  const on = panels.some(p => p.on); if (on !== anyOn) { anyOn = on; if (started) tell('here') }
+  const b = $('playAll'); if (b) b.textContent = teamOn() ? 'Pause all' : 'Play all';
+}
 let toldLimits = false;
 function playAll() {
-  const go = !panels.some(p => p.on), n = panels.map(p => control(p, go)).filter(x => x === false).length;
+  const go = !teamOn(), n = panels.map(p => control(p, go)).filter(x => x === false).length; tell('control', { go });
   if (n && !toldLimits) { toldLimits = true; toast((n === 1 ? 'One player' : n + ' players') + ' can’t be controlled from here because the site doesn’t allow it. Downloaded copies can.') }
 }
 
 function step(p, by) { const n = p.i + by; if (!p.queue || p.dead || n < 0 || n >= p.queue.length) return; p.i = n; p.ref = p.queue[n]; thing(p.ref) ? show(p) : step(p, by) }
 function ended(p, v) { if (v && !v.watched) act('update', { id: v.id, watched: true }); step(p, 1) }
 
+function panelMenu(anchor, p, t) {
+  const m = p.screen.querySelector('video');
+  menu(anchor, [m && t.v.kind === 'video' || (t.v && !m) ? ['Use this frame as thumbnail', () => useFrame(p)] : null,
+    t.v && ['Make a clip…', () => openClipper(p)],
+    m && [m.loop ? 'Stop repeating' : 'Repeat', () => { m.loop = !m.loop }],
+    m && ['Speed: ' + m.playbackRate + '×', () => menu(anchor, ['Speed', ...[.25, .5, .75, 1, 1.25, 1.5, 2].map(s => [s + '×', () => { m.playbackRate = s }])])],
+    ['Move to another window…', () => sendMenu(anchor, p)],
+    ['Full screen', () => p.el.requestFullscreen().catch(() => toast('Full screen isn’t available here.'))],
+    t.v && ['Open the website', () => window.open(t.v.url, '_blank', 'noopener')]]);
+}
+/* Our own controls, so that the picture itself can be dragged. */
+function mediaControls(p, m) {
+  const c = el('div', 'ctl'), b = btn('', () => control(p, m.paused), '', 'Play'), at = el('span', '', '0:00'), seek = el('input'), mute = btn('', () => { m.muted = !m.muted }, '', 'Mute'), vol = el('input');
+  for (const [i, label, max] of [[seek, 'Position', 1000], [vol, 'Volume', 100]]) { i.type = 'range'; i.min = 0; i.max = max; i.setAttribute('aria-label', label) }
+  seek.className = 'seek'; vol.className = 'vol'; seek.value = 0; let held = false;
+  const draw = () => { b.textContent = m.paused ? '▶' : '❚❚'; b.setAttribute('aria-label', m.paused ? 'Play' : 'Pause'); mute.textContent = m.muted || !m.volume ? '🔇' : '🔊'; mute.setAttribute('aria-label', m.muted ? 'Unmute' : 'Mute'); vol.value = m.muted ? 0 : m.volume * 100;
+    at.textContent = clock(m.currentTime) + ' / ' + (isFinite(m.duration) ? clock(m.duration) : '–'); if (!held && m.duration) seek.value = m.currentTime / m.duration * 1000; seek.setAttribute('aria-valuetext', at.textContent) };
+  seek.oninput = () => { held = true; if (m.duration) m.currentTime = seek.value / 1000 * m.duration }; seek.onchange = () => { held = false };
+  vol.oninput = () => { m.volume = vol.value / 100; m.muted = false };
+  ['timeupdate', 'play', 'pause', 'volumechange', 'loadedmetadata', 'seeked'].forEach(n => m.addEventListener(n, draw)); draw();
+  c.append(b, seek, at, mute, vol); return c;
+}
 async function show(p) {
   clearTimeout(p.timer); const t = thing(p.ref), turn = p.turn = (p.turn || 0) + 1; if (!t) return;
-  p.el.setAttribute('aria-label', t.title); p.stopPreview?.(); p.el.querySelector('.clip')?.remove(); p.at = undefined;
-  const at = p.want = p.time, still = p.paused; p.on = still ? false : undefined; labelPlay(); p.time = 0; p.paused = false;
-  const bar = [el('b', '', (p.queue ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title)]; bar[0].title = t.title;
-  if (p.queue) bar.push(btn('Previous', () => step(p, -1), ''), btn('Next', () => step(p, 1), ''));
-  if (t.v && t.v.kind === 'video') bar.push(btn('Use this frame', () => useFrame(p), '', 'Use this frame as the thumbnail'));
-  if (t.v) bar.push(btn('Clip', () => clipStrip(p), '', 'Make a clip'));
-  const send = btn('Move to…', () => sendMenu(send, p), '', 'Move this player to another window'); bar.push(send);
-  bar.push(btn('⤢', () => p.el.classList.toggle('max'), '', 'Fill the workspace'), btn('✕', () => closePanel(p), '', 'Close'));
-  p.bar.replaceChildren(...bar);
-  const local = src => { const m = el('video'); m.controls = true; m.autoplay = !still; m.onplay = () => setOn(p, true); m.onpause = () => setOn(p, false); m.playsInline = true; if (t.pic) m.poster = t.pic; m.src = src; if (at) m.onloadedmetadata = () => { m.currentTime = at }; m.onended = () => ended(p, t.v); m.onerror = () => { if (m.getAttribute('src')) message(p, t, 'This file won’t play here.') }; return m };
-  if (t.p) { const i = el('img'); i.src = '/photo/' + t.p.id + '?' + t.p.when; i.alt = t.title; i.draggable = false; p.screen.replaceChildren(i); if (p.queue) p.timer = setTimeout(() => step(p, 1), 8000); return }
-  if (t.v.hasFile) return p.screen.replaceChildren(local('/media/' + t.v.id));
+  if (clipper?.p === p) closeClipper();
+  p.el.setAttribute('aria-label', t.title); p.at = undefined; p.el.classList.remove('live', 'embed');
+  const at = p.want = p.time, still = p.paused; p.on = still ? false : undefined; p.el.classList.remove('on'); labelPlay(); p.time = 0; p.paused = false;
+  const title = el('b', '', (p.queue ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title), more = btn('⋯', () => panelMenu(more, p, t), '', 'More'); title.title = t.title;
+  p.bar.replaceChildren(title, ...(p.queue ? [btn('‹', () => step(p, -1), '', 'Previous'), btn('›', () => step(p, 1), '', 'Next')] : []), more, btn('⤢', () => fill(p), '', 'Fill the workspace'), btn('✕', () => closePanel(p), '', 'Close'));
+  const local = src => {
+    const m = el('video'); m.autoplay = !still; m.playsInline = true; if (t.pic) m.poster = t.pic; m.onplay = () => setOn(p, true); m.onpause = () => setOn(p, false);
+    m.onended = () => ended(p, t.v); m.onerror = () => { if (m.getAttribute('src')) message(p, t, 'This file won’t play here.') };
+    m.onloadedmetadata = () => { if (at) m.currentTime = at; if (m.videoWidth) setRatio(p, m.videoWidth / m.videoHeight) };
+    m.onresize = () => { if (m.videoWidth) setRatio(p, m.videoWidth / m.videoHeight) }; m.src = src;
+    p.screen.replaceChildren(m, ...(t.v.kind === 'audio' && !t.pic ? [el('div', 'sound', t.title)] : []), mediaControls(p, m));
+    if (t.v.kind === 'audio') { if (t.pic) { const i = new Image(); i.onload = () => setRatio(p, i.naturalWidth / i.naturalHeight); i.src = t.pic } else setRatio(p, 16 / 9) }
+  };
+  if (t.p) {
+    const i = el('img'); i.onload = () => { if (turn === p.turn) setRatio(p, i.naturalWidth / i.naturalHeight) }; i.src = '/photo/' + t.p.id + '?' + t.p.when; i.alt = t.title; i.draggable = false;
+    p.screen.replaceChildren(i); if (p.queue) p.timer = setTimeout(() => step(p, 1), 8000); return;
+  }
+  if (t.v.hasFile) return local('/media/' + t.v.id);
   if (t.v.clipOf) return message(p, t, 'This clip’s file isn’t ready or is missing.');
   p.screen.replaceChildren(el('div', 'msg', 'Opening…'));
   let r; try { r = await api('player', { id: t.v.id }) } catch (e) { r = { type: 'none' } }
   if (p.dead || turn !== p.turn) return;
-  if (r.type === 'media') return p.screen.replaceChildren(local(r.src));
+  if (r.type === 'media') return local(r.src);
   if (r.type === 'none') return message(p, t, 'This site doesn’t offer a player for other apps.');
-  const src = new URL(r.src);
-  const f = el('iframe'); f.title = t.title;
+  const src = new URL(r.src), f = el('iframe'), shield = el('div', 'shield'); f.title = t.title; shield.title = 'Drag to move. Click to use the player.';
   // No pop-ups, and no taking over the app window.
   f.sandbox = 'allow-scripts allow-same-origin allow-forms allow-presentation';
   f.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture'; f.referrerPolicy = 'strict-origin-when-cross-origin';
@@ -423,14 +551,17 @@ async function show(p) {
     if (at) src.origin === YT ? src.searchParams.set('start', Math.floor(at)) : src.hash = 't=' + Math.floor(at) + 's';
   }
   if (src.origin === YT) f.onload = () => f.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', YT);
-  f.src = src.href; p.screen.replaceChildren(f);
+  // Posts and music players have no fixed shape; short videos are tall.
+  setRatio(p, /platform\.twitter|soundcloud|spotify/.test(src.hostname) ? null : /tiktok/.test(src.hostname) || /\/shorts\//.test(t.v.url) ? 9 / 16 : 16 / 9);
+  f.src = src.href; p.screen.replaceChildren(f, shield); p.el.classList.add('embed', 'live');
 }
 addEventListener('message', e => {
   if (e.origin !== YT && e.origin !== VIMEO) return;
   const p = panels.find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (!p) return;
   let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data } catch { return }
   if (e.origin === VIMEO) {
-    if (d.event === 'ready') ['play', 'pause', 'timeupdate', 'ended'].forEach(value => e.source.postMessage(JSON.stringify({ method: 'addEventListener', value }), VIMEO));
+    if (d.event === 'ready') { ['play', 'pause', 'timeupdate', 'ended'].forEach(value => e.source.postMessage(JSON.stringify({ method: 'addEventListener', value }), VIMEO)); ['getVideoWidth', 'getVideoHeight'].forEach(method => e.source.postMessage(JSON.stringify({ method }), VIMEO)) }
+    if (d.method === 'getVideoWidth') p.vw = d.value; if (d.method === 'getVideoHeight') p.vh = d.value; if (d.method && p.vw && p.vh) setRatio(p, p.vw / p.vh);
     if (d.event === 'timeupdate') p.at = d.data.seconds;
     if (d.event === 'play' || d.event === 'pause') setOn(p, d.event === 'play');
     if (d.event === 'ended') { setOn(p, false); ended(p, item(p.ref.slice(2))) }
@@ -446,32 +577,14 @@ function message(p, t, text) {
   if (!t.v.hasFile && !t.v.clipOf) r.append(btn('Download it', () => download(t.v), 'btn go'));
   r.append(btn('Open the website', () => window.open(t.v.url, '_blank', 'noopener'))); m.append(r); p.screen.replaceChildren(m);
 }
+
+/* ---------- frames and clips ---------- */
 /* The downloaded copy in this player, or null after saying what to do first. */
 function ownCopy(p, why) {
   const v = item(p.ref.slice(2)), m = p.screen.querySelector('video');
   if (!v.hasFile) { v.clipOf ? toast('This clip’s file is missing.') : toast(why + ', this has to be downloaded first.', 'Download', () => download(v)); return null }
-  if (!m || !m.src.includes('/media/')) { p.time = position(p) || 0; show(p); toast('Switched to your downloaded copy. Click the button again when it’s ready.'); return null }
+  if (!m || !m.src.includes('/media/')) { p.time = position(p) || 0; show(p); toast('Switched to your downloaded copy. Choose this again when it’s ready.'); return null }
   return m;
-}
-function clipStrip(p) {
-  const old = p.el.querySelector('.clip'); if (old) { p.stopPreview?.(); return old.remove() }
-  const m = ownCopy(p, 'To make a clip'); if (!m) return;
-  if (!m.duration) return toast('Wait for it to load, then try again.');
-  const v = item(p.ref.slice(2)), form = el('form', 'clip'), err = el('div', 'err'); err.setAttribute('role', 'alert');
-  const n = S.items.filter(x => x.clipOf === v.id).length + 1, name = el('input'); name.value = (v.title || 'Clip') + ' – clip ' + n;
-  const from = Math.min(m.currentTime, Math.max(0, m.duration - 1));
-  const field = (text, value) => { const l = el('label', '', text), i = el('input'); i.value = clock(value, true); i.setAttribute('aria-label', text + ' time'); l.append(i, btn('Set here', () => { i.value = clock(m.currentTime, true) }, '', text + ': use the current point')); return [l, i] };
-  const [a, ai] = field('Start', from), [b, bi] = field('End', Math.min(m.duration, from + 10)), nl = el('label', 'name', 'Name'); nl.append(name);
-  const range = () => { const s = seconds(ai.value), e = Math.min(seconds(bi.value), m.duration); if (!(e - s >= .2)) { err.textContent = 'The end has to come after the start. Times look like 1:23.5'; return null } err.textContent = ''; return [s, e] };
-  const preview = () => { const r = range(); if (!r) return; p.stopPreview?.(); m.currentTime = r[0]; m.play();
-    // Checked often, because the browser's own time updates are too coarse to stop neatly.
-    const tick = setInterval(() => { if (m.currentTime >= r[1] || m.ended) { m.pause(); p.stopPreview() } }, 30); p.stopPreview = () => { clearInterval(tick); p.stopPreview = null } };
-  const save = btn('Save clip', null, 'go'); save.type = 'submit';
-  form.append(a, b, nl, btn('Preview', preview, ''), save, btn('Done', () => clipStrip(p), ''), err);
-  form.onsubmit = async e => { e.preventDefault(); const r = range(); if (!r) return; save.disabled = true;
-    try { await api('clip', { id: v.id, start: r[0], end: r[1], title: name.value }); await refresh(); tell('changed'); toast('Making your clip', 'Show clips', () => go('clips')); name.value = (v.title || 'Clip') + ' – clip ' + (S.items.filter(x => x.clipOf === v.id).length + 1) }
-    catch (x) { err.textContent = x.message } save.disabled = false };
-  p.el.append(form);
 }
 async function useFrame(p) {
   const v = item(p.ref.slice(2)), m = ownCopy(p, 'To pick a frame'); if (!m) return;
@@ -480,16 +593,48 @@ async function useFrame(p) {
   c.getContext('2d').drawImage(m, 0, 0, c.width, c.height);
   if (await act('update', { id: v.id, frame: c.toDataURL('image/jpeg', .88).split(',')[1] })) toast('Thumbnail updated');
 }
-async function saveLayout() {
-  const n = await ask('Save layout', 'Using a name you already have replaces that layout.', '', [['Save']]);
-  if (n && await act('layout', { name: n, panels: panels.map(p => ({ ref: p.ref, x: p.x, y: p.y, w: p.w, h: p.h, time: position(p) || 0, paused: p.on === false })) })) {
-    const n = panels.filter(p => position(p) === null).length; drawTop();
-    toast(n ? `Layout saved. ${n === 1 ? 'One player’s site doesn’t' : n + ' players’ sites don’t'} share the current point, so ${n === 1 ? 'it' : 'they'} will start from the beginning.` : 'Layout saved, with each video’s current point') }
+let clipper = null;
+function closeClipper() { if (!clipper) return; clearInterval(clipper.tick); clipper.form.remove(); clipper = null }
+function openClipper(p) {
+  closeClipper(); const m = ownCopy(p, 'To make a clip'); if (!m) return;
+  if (!m.duration) return toast('Wait for it to load, then try again.');
+  const v = item(p.ref.slice(2)), form = el('form', 'clip'), err = el('div', 'err'), me = clipper = { p, form, tick: 0 }; err.setAttribute('role', 'alert');
+  const nextName = () => (v.title || 'Clip') + ' – clip ' + (S.items.filter(x => x.clipOf === v.id).length + 1), name = el('input'); name.value = nextName();
+  const from = Math.min(m.currentTime, Math.max(0, m.duration - 1));
+  const field = (text, value) => { const l = el('label', '', text), i = el('input'); i.value = clock(value, true); i.setAttribute('aria-label', text + ' time'); l.append(i, btn('Set here', () => { i.value = clock(m.currentTime, true) }, '', text + ': use the current point')); return [l, i] };
+  const [a, ai] = field('Start', from), [b, bi] = field('End', Math.min(m.duration, from + 10)), nl = el('label', 'name', 'Name'); nl.append(name);
+  const range = () => { const s = seconds(ai.value), e = Math.min(seconds(bi.value), m.duration); if (!(e - s >= .2)) { err.textContent = 'The end has to come after the start. Times look like 1:23.5'; return null } err.textContent = ''; return [s, e] };
+  const preview = () => { const r = range(); if (!r) return; clearInterval(me.tick); m.currentTime = r[0]; m.play();
+    // Checked often, because the browser's own time updates are too coarse to stop neatly.
+    me.tick = setInterval(() => { if (m.currentTime >= r[1] || m.ended) { m.pause(); clearInterval(me.tick) } }, 30) };
+  const save = btn('Save clip', null, 'go'); save.type = 'submit';
+  form.append(a, b, nl, btn('Preview', preview, ''), save, btn('Done', closeClipper, ''), err);
+  form.onsubmit = async e => { e.preventDefault(); const r = range(); if (!r) return; save.disabled = true;
+    try { await api('clip', { id: v.id, start: r[0], end: r[1], title: name.value }); await refresh(); tell('changed'); toast('Making your clip', 'Show clips', () => go('clips')); name.value = nextName() }
+    catch (x) { err.textContent = x.message } save.disabled = false };
+  stage.append(form);
 }
-function openLayout(l) {
-  [...panels].forEach(closePanel); let gone = 0;
-  l.panels.forEach(({ ref, time, paused, ...rect }) => thing(ref) ? addPanel(ref, { rect, time, paused }) : gone++);
-  draw(); if (gone) toast(gone + (gone === 1 ? ' item is' : ' items are') + ' no longer in your library.');
+
+/* ---------- layouts ---------- */
+let collected = [];
+const snapshot = () => ({ panels: panels.map(packed), unsure: panels.filter(p => position(p) === null).length, desk: { x: screenX, y: screenY, w: outerWidth, h: outerHeight } });
+async function saveLayout() {
+  const n = await ask('Save layout', 'Using a name you already have replaces that layout.', '', [['Save']]); if (!n) return;
+  const others = team().filter(w => w.id !== me); collected = []; others.forEach(w => tell('collect', { to: w.id }));
+  for (let i = 0; i < 20 && collected.length < others.length; i++) await new Promise(r => setTimeout(r, 50));
+  const all = [{ from: me, part: mine.part, ...snapshot() }, ...collected].sort((a, b) => a.part - b.part);
+  const list = all.flatMap((w, screen) => w.panels.map(p => ({ ref: p.ref, time: p.time, paused: p.paused, ...p.rect, screen })));
+  if (await act('layout', { name: n, panels: list, screens: all.map(w => w.desk) })) {
+    const u = all.reduce((a, w) => a + w.unsure, 0); drawTop();
+    toast('Layout saved' + (all.length > 1 ? ' across ' + all.length + ' windows' : '') + (u ? `. ${u === 1 ? 'One player’s site doesn’t' : u + ' players’ sites don’t'} share the current point, so ${u === 1 ? 'it' : 'they'} will start from the beginning.` : ', with each video’s current point'));
+  }
+}
+async function openLayout(l) {
+  const count = Math.max(1, (l.screens || []).length), sets = Array.from({ length: count }, () => []), wins = team();
+  l.panels.forEach(({ ref, time, paused, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, rect: { x, y, w, h } }));
+  let part = Math.max(...wins.map(w => w.part));
+  wins.forEach((w, k) => { if (w.id === me) { [...panels].forEach(closePanel); loadPanels(sets[k] || []) } else tell('load', { to: w.id, panels: sets[k] || [] }) });
+  for (let k = wins.length; k < count; k++) await newWindow(sets[k], { as: { n: mine.n, group: mine.group, part: ++part }, bounds: l.screens[k] });
 }
 
 /* ---------- downloads ---------- */
@@ -566,6 +711,51 @@ $('editForm').onsubmit = async e => {
   try { await api('update', { id: editing, title: $('eTitle').value, description: $('eDesc').value, note: $('eNote').value, tags: $('eTags').value.split(','), kind: $('eKind').value, image: $('eImg').value }); $('editDlg').close(); await refresh(); tell('changed') }
   catch (x) { $('editErr').textContent = x.message } };
 
+/* ---------- full screen ---------- */
+/* The workspace fills the monitor, and its top bar appears when the mouse touches the top edge. */
+async function bareScreen() {
+  if (document.fullscreenElement) return document.exitFullscreen();
+  try { await document.documentElement.requestFullscreen(); toast('Move the mouse to the top edge for the options. Press Esc to leave full screen.') } catch { toast('Full screen isn’t available here.') }
+}
+document.onfullscreenchange = () => drawTop();
+
+/* ---------- colors ---------- */
+const THEMES = {
+  Light: ['#eef1f0', '#ffffff', '#17211f', '#0b6b5b', '#dde3e1'], Dark: ['#121817', '#1c2423', '#e8eeec', '#5fd0ba', '#0b0f0e'],
+  Black: ['#000000', '#161616', '#f2f2f2', '#8ab4f8', '#000000'], Midnight: ['#10162a', '#1a2340', '#e6ebfa', '#8fb0ff', '#090d1b'],
+  Plum: ['#1f1424', '#2d1f34', '#f3e8f5', '#e39bf0', '#140c18'], Forest: ['#16201a', '#213028', '#e9f1e6', '#a5d46a', '#0d140f'],
+  Sand: ['#f3ece0', '#fffaf1', '#33261a', '#92450f', '#e3d7c4'], Rose: ['#fbeef0', '#ffffff', '#3a1820', '#a82648', '#f0d9de'],
+};
+const PARTS = [['Background', 'bg'], ['Cards', 'card'], ['Text', 'ink'], ['Buttons and links', 'go'], ['Workspace', 'stage']];
+const light = c => { const [r, g, b] = [1, 3, 5].map(i => { const v = parseInt(c.slice(i, i + 2), 16) / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4 }); return .2126 * r + .7152 * g + .0722 * b };
+const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + .05) / (y + .05) };
+function paint(theme) {
+  const style = document.documentElement.style, c = theme && theme.colors; style.cssText = '';
+  try { c ? localStorage.setItem('theme', JSON.stringify(theme)) : localStorage.removeItem('theme') } catch { }
+  if (!c || c.length !== 5) return;
+  PARTS.forEach(([, k], i) => style.setProperty('--' + k, c[i]));
+  const [bg, card, ink, accent] = c, dark = light(bg) < .2, mix = (a, n, b) => `color-mix(in srgb, ${a} ${n}%, ${b})`;
+  const more = { side: mix(bg, 94, ink), dim: mix(ink, 72, bg), line: mix(bg, 82, ink), hole: mix(bg, 90, ink), on: contrast(accent, '#ffffff') >= contrast(accent, '#000000') ? '#ffffff' : '#000000', note: dark ? '#3a331a' : '#fff3c9', noteink: dark ? '#f1e2a8' : '#4d3f0c', heart: dark ? '#ff8a80' : '#b3261e' };
+  Object.entries(more).forEach(([k, v]) => style.setProperty('--' + k, v)); style.colorScheme = dark ? 'dark' : 'light';
+}
+try { paint(JSON.parse(localStorage.getItem('theme'))) } catch { }
+function colorSettings() {
+  const box = el('div'), row = el('div', 'themes'), pick = el('div', 'pickers'), warn = el('p'); let theme = S.settings.theme || null, wait;
+  const save = () => { clearTimeout(wait); wait = setTimeout(() => act('settings', { theme }), 350) };
+  const start = () => THEMES[matchMedia('(prefers-color-scheme:dark)').matches ? 'Dark' : 'Light'];
+  const set = t => { theme = t; paint(theme); draw(); save() };
+  const draw = () => {
+    row.replaceChildren(...[['Match Windows', null], ...Object.entries(THEMES)].map(([name, c]) => {
+      const b = btn('', () => set(c && { name, colors: c }), 'theme'), s = el('span', 'swatch'); (c || start()).slice(0, 4).forEach(x => { const i = el('i'); i.style.background = x; s.append(i) });
+      b.append(s, name); b.setAttribute('aria-pressed', (theme ? theme.name : 'Match Windows') === name); return b }));
+    const c = theme ? theme.colors : start();
+    if (pick.children.length) [...pick.querySelectorAll('input')].forEach((i, n) => { if (i !== document.activeElement) i.value = c[n] });
+    else pick.append(...PARTS.map(([name], n) => { const l = el('label', '', name), i = el('input'); i.type = 'color'; i.value = c[n]; i.oninput = () => { const now = [...(theme ? theme.colors : start())]; now[n] = i.value; set({ name: 'Custom', colors: now }) }; l.prepend(i); return l }));
+    const bad = contrast(c[0], c[2]) < 4.5 || contrast(c[1], c[2]) < 4.5 ? 'Text' : contrast(c[1], c[3]) < 3 ? 'Links' : ''; warn.textContent = bad ? bad + ' may be hard to read with these colors.' : 'Pick a scheme, or change any color to make your own.';
+  };
+  draw(); box.append(row, pick, warn); return box;
+}
+
 /* ---------- updates ---------- */
 let update = '';
 async function checkUpdate(asked) {
@@ -601,7 +791,7 @@ function openSettings() {
   const change = async password => { try { await api('password', { old: inputs[0][1].value, password }); await refresh(); draw(); $('setDlg').close(); toast(password ? 'Password saved' : 'Password turned off') } catch (e) { err.textContent = e.message } };
   pw.onsubmit = e => { e.preventDefault(); inputs[1][1].value ? change(inputs[1][1].value) : err.textContent = 'Type a new password first.' };
   const t = el('div'); t.id = 'toolLine';
-  b.replaceChildren(el('h3', '', 'Downloads'), line('Best quality', q),
+  b.replaceChildren(el('h3', '', 'Colors'), colorSettings(), el('h3', '', 'Downloads'), line('Best quality', q),
     line('Saved in ' + S.settings.downloadDir, btn('Open', () => act('open-downloads')), btn('Change…', async () => { try { const path = await pickFolder('Choose a download folder'); if (path) { await act('settings', { path }); openSettings() } } catch (e) { toast(e.message) } })), t,
     el('h3', '', 'Password'), el('p', '', 'This locks the app. It doesn’t encrypt files, so someone using your Windows account could still open downloads from their folder.'), pw,
     el('h3', '', 'Site players'), line(S.players ? S.players + ' extra site players added' : 'Add players for more sites from a file', btn('Choose a file…', () => $('playersFile').click())),
@@ -621,11 +811,12 @@ $('search').oninput = () => { shown = PAGE; drawGrid() };
 
 /* ---------- opening ---------- */
 async function begin() { $('gate').hidden = true; $('app').hidden = false; await refresh(); try { photos = (await api('scan')).photos } catch { } 
-  await joinWindows(); draw(); if (S.tools.busy) watchTools();
-  const token = new URLSearchParams(location.search).get('w'); setWide(!!token); checkUpdate();
+  const token = new URLSearchParams(location.search).get('w'), start = token ? await api('handoff', { token }) : {};
+  if (start.bounds) try { moveTo(start.bounds.x, start.bounds.y); resizeTo(start.bounds.w, start.bounds.h) } catch { }
+  await joinWindows(start.as); draw(); if (S.tools.busy) watchTools(); setWide(!!token); checkUpdate();
   if (token) {
-    const { panels: list } = await api('handoff', { token }); go('work');
-    list.forEach(x => thing(x.ref) && addPanel(x.ref, x)); draw();
+    go('work'); const l = start.layout && S.layouts.find(l => l.id === start.layout);
+    l ? openLayout(l) : loadPanels(start.panels || []);
   }
 }
 (async () => {

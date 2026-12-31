@@ -172,6 +172,19 @@ class Running(unittest.TestCase):
         self.assertEqual([p["name"] for p in state["playlists"]], ["Évening ☾"])
         self.assertEqual(state["version"], z.current_version())
 
+    def test_layouts_and_colors_are_kept(self):
+        self.ask("/api/setup", {"password": ""})
+        panel = {"ref": "v:" + "a" * 32, "x": 0, "y": -0.1, "w": 0.5, "h": 0.5, "time": 12.25, "screen": 1}
+        desk = {"x": 1920, "y": 0, "w": 1920, "h": 1040}
+        self.assertEqual(self.ask("/api/layout", {"name": "Two", "panels": [panel], "screens": [desk, desk]})[0], 200)
+        colors = ["#101010", "#202020", "#ffffff", "#ffcc00", "#000000"]
+        self.assertEqual(self.ask("/api/settings", {"theme": {"name": "Custom", "colors": colors}})[0], 200)
+        self.assertEqual(self.ask("/api/settings", {"theme": {"name": "Bad", "colors": ["red;}"] * 5}})[0], 400)
+        state = json.loads(self.ask("/api/state", {})[1])
+        self.assertEqual(state["settings"]["theme"]["colors"], colors)
+        saved = state["layouts"][0]
+        self.assertEqual((saved["panels"][0]["screen"], saved["panels"][0]["time"], len(saved["screens"])), (1, 12.25, 2))
+
     def test_photos(self):
         self.ask("/api/setup", {"password": ""})
         pictures = tempfile.mkdtemp()

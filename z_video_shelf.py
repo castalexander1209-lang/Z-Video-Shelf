@@ -1107,15 +1107,18 @@ def do_layout(body):
         if refs_arg({"refs": [p.get("ref")]}):
             at = float(p.get("time") or 0)
             panels.append(dict({k: float(p[k]) for k in "xywh"}, ref=p["ref"],
-                               time=round(at, 2) if 0 <= at < 1e7 else 0, paused=bool(p.get("paused"))))
+                               time=round(at, 2) if 0 <= at < 1e7 else 0, paused=bool(p.get("paused")),
+                               screen=min(max(int(p.get("screen") or 0), 0), 7)))
+    # One entry for each window the layout covers: where it was on the desktop.
+    screens = [{k: float(s[k]) for k in "xywh"} for s in body.get("screens", [])[:8]]
     if not panels:
         raise Problem("There is nothing in the workspace to save.")
     with lock:
         same = next((l for l in db["layouts"] if l["name"].lower() == name.lower()), None)
         if same:
-            same["panels"] = panels
+            same.update(panels=panels, screens=screens)
         else:
-            db["layouts"].append({"id": uuid.uuid4().hex, "name": name, "panels": panels})
+            db["layouts"].append({"id": uuid.uuid4().hex, "name": name, "panels": panels, "screens": screens})
         save()
     return {"ok": True}
 
@@ -1131,6 +1134,14 @@ def do_settings(body):
     with lock:
         if body.get("quality") in (480, 720, 1080, 2160):
             db["settings"]["quality"] = body["quality"]
+        if "theme" in body:
+            t = body["theme"]
+            if t is not None:
+                colors = [str(c) for c in t.get("colors", [])]
+                if len(colors) != 5 or not all(re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in colors):
+                    raise Problem("Those colors could not be saved.")
+                t = {"name": str(t.get("name", "Custom"))[:40], "colors": colors}
+            db["settings"]["theme"] = t
         if body.get("path"):
             db["settings"]["downloadDir"] = folder_arg(body)
         save()
@@ -1158,14 +1169,14 @@ handoffs = {}
 def do_window(body):
     """Open another app window, passing along what its workspace should show."""
     token = secrets.token_hex(8)
-    handoffs[token] = body.get("panels", [])[:40]
+    handoffs[token] = dict({k: body[k] for k in ("as", "bounds", "layout") if body.get(k)}, panels=body.get("panels", [])[:40])
     url = "http://127.0.0.1:%d/?w=%s" % (serving[0], token)
     open_window(url)
     return {"url": url}
 
 
 def do_handoff(body):
-    return {"panels": handoffs.pop(body.get("token"), [])}
+    return handoffs.pop(body.get("token"), {})
 
 
 def do_state(body):
@@ -1568,7 +1579,7 @@ def already_running(port):
 
 
 APP_ID = "ZVideoShelf.App"
-WINDOW_TITLE = re.compile(r"(?:Workspace \d+ - )?Z Video Shelf")
+WINDOW_TITLE = re.compile(r"(?:Workspace \d+(?:, screen \d+)? - )?Z Video Shelf")
 
 
 class Taskbar:
