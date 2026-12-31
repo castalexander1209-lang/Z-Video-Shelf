@@ -376,7 +376,13 @@ function dropCards(e) {
   drawTop(); drawSide();
 }
 $('work').ondragover = e => { if (e.dataTransfer.types.includes(CARDS)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } };
-$('work').ondrop = e => { e.preventDefault(); dropCards(e) };
+$('work').ondrop = e => { e.preventDefault(); e.stopPropagation(); dropCards(e) };
+/* Cards from another window can be dropped anywhere in this one. If it is showing the library, it turns to its workspace. */
+const visiting = e => started && !dragging && e.dataTransfer?.types.includes(CARDS) && !document.querySelector('dialog[open]');
+let turning = null;
+addEventListener('dragover', e => { if (!visiting(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (view !== 'work') turning ??= setTimeout(() => { turning = null; go('work') }, 350) });
+addEventListener('dragleave', e => { if (!e.relatedTarget) { clearTimeout(turning); turning = null } });
+addEventListener('drop', e => { if (!visiting(e)) return; clearTimeout(turning); turning = null; e.preventDefault(); if (view !== 'work') go('work'); dropCards(e) });
 const canGet = v => v.url && !v.hasFile && !v.clipOf && !S.jobs[v.id];
 /* Every view has the same menu; the ones without buttons on the card get those choices here too. */
 function fullMenu(t, pl) {
