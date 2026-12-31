@@ -22,18 +22,22 @@
 <input id="search" type="search" placeholder="Search" aria-label="Search">
 <button class="btn" id="selBtn" aria-pressed="false">Select</button>
 <button class="btn go" id="addBtn">+ Add new</button></header>
-<section id="library"><div id="grid"></div><div id="more"></div><div id="empty" hidden></div></section>
+<section id="library"><div id="tools" role="group" aria-label="View"></div><div id="grid"></div><div id="more"></div><div id="empty" hidden></div></section>
 <section id="work" hidden><div id="stage" aria-label="Workspace"><div id="ghost" hidden></div><div id="stageEmpty"><strong>Nothing playing</strong>Click any thumbnail to play it here, or drag cards in from another window. Open as many as you like, then drag and resize them.</div></div></section>
 <div id="selBar" hidden></div>
 </div></div>
 
 <dialog id="addDlg" aria-labelledby="addH"><form id="addForm">
-<h2 id="addH">Add videos or audio</h2>
+<h2 id="addH">Add to your library</h2>
+<h3>From your computer</h3>
+<div class="line"><button type="button" class="btn" id="mediaBtn">Choose videos, audio or photos…</button></div>
+<p>Chosen files stay where they are. You can also drop files anywhere on the app, which saves a copy in its downloads folder.</p>
+<h3>From links</h3>
 <textarea id="addText" rows="7" aria-label="Links" placeholder="Paste one link, or a whole list"></textarea>
 <p>Other words on the same line as a link are kept as a note.</p>
 <div class="err" id="addErr" role="alert"></div>
-<div class="row"><button type="button" class="btn left" id="fileBtn">Choose a file…</button>
-<button type="button" class="btn" data-close>Cancel</button><button class="btn go">Add</button></div>
+<div class="row"><button type="button" class="btn left" id="fileBtn">Read links from a file…</button>
+<button type="button" class="btn" data-close>Cancel</button><button class="btn go">Add links</button></div>
 <input type="file" id="file" accept=".txt,.md,.csv,.html,.htm,.rtf,.json,text/*" hidden>
 </form></dialog>
 
@@ -61,6 +65,7 @@
 <button class="btn" id="vWork">Open in workspace</button><button class="btn" id="vList">Add to playlist</button>
 <button class="btn" data-close>Close</button></div></dialog>
 
+<div id="dropHint" hidden>Drop to add to your library</div>
 <div id="menu" popover role="menu"></div>
 <div id="toast" popover="manual" role="status"><span></span><button hidden></button></div>
 <script src="/app.js"></script></body></html>

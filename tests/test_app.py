@@ -185,6 +185,47 @@ class Running(unittest.TestCase):
         saved = state["layouts"][0]
         self.assertEqual((saved["panels"][0]["screen"], saved["panels"][0]["time"], len(saved["screens"])), (1, 12.25, 2))
 
+    def test_files_from_this_computer(self):
+        self.ask("/api/setup", {"password": ""})
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        mine = os.path.join(folder, "Trip é.mp4")
+        for path in (mine, os.path.join(folder, "notes.docx")):
+            with open(path, "wb") as f:
+                f.write(b"12345")
+        text = '"%s"\n%s' % (mine, os.path.join(folder, "notes.docx"))
+        first = json.loads(self.ask("/api/add-paths", {"text": text})[1])
+        self.assertEqual((first["added"], first["skipped"]), (1, ["notes.docx"]))
+        self.assertEqual(json.loads(self.ask("/api/add-paths", {"text": mine})[1])["duplicates"], 1)
+        self.assertEqual(self.ask("/media/" + first["ids"][0])[1], b"12345")
+        # The person's own file is never deleted, whatever is asked.
+        self.assertEqual(self.ask("/api/delete-file", {"id": first["ids"][0]})[0], 400)
+        self.assertEqual(self.ask("/api/delete", {"id": first["ids"][0], "file": True})[0], 200)
+        self.assertTrue(os.path.exists(mine))
+
+    def test_dropped_files_are_copied(self):
+        self.ask("/api/setup", {"password": ""})
+
+        def drop(name, data=b"abc", **headers):
+            request = urllib.request.Request("http://127.0.0.1:8775/api/upload?name=" + name, data=data,
+                                             headers=dict({"Content-Type": "application/octet-stream"}, **headers))
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, {}
+
+        ours = {"X-Z-Video-Shelf": "1"}
+        self.assertEqual(drop("a.mp4")[0], 403)
+        self.assertEqual(drop("a.mp4", Origin="https://example.com", **ours)[0], 403)
+        self.assertEqual(drop("a.exe", **ours)[0], 400)
+        status, body = drop("..%5C..%2Fpic%3A1.png", **ours)
+        self.assertEqual((status, body["added"]), (200, 1))
+        saved = os.listdir(os.path.join(self.home, "downloads"))
+        self.assertEqual(len(saved), 1)
+        self.assertRegex(saved[0], r"^[^/\\\\:]*pic1 \[zv-\w+\]\.png$")
+        self.assertEqual(self.ask("/media/" + body["ids"][0])[1], b"abc")
+
     def test_photos(self):
         self.ask("/api/setup", {"password": ""})
         pictures = tempfile.mkdtemp()

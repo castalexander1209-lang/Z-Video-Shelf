@@ -2,12 +2,18 @@
 
 ## Adding things
 
-Click **+ Add new** and paste links, or use **Choose a file** to read them from a text file. The file is never changed. Other words on the same line as a link are kept as a note, and links you already have are skipped. If you add links while looking at a playlist, they go into that playlist too.
+**From your computer:** click **+ Add new**, then **Choose videos, audio or photos**. These files stay where they are, and the app never deletes them. You can also drop files anywhere on the app. It then saves its own copy in the downloads folder, because the browser doesn't tell it where the original is.
 
-If a card has no picture or title, choose **Try again**, or fill it in with **Edit**. Previews for X posts show text at first; pictures appear once the download tools are installed.
+**From links:** click **+ Add new** and paste links, or use **Read links from a file** to read them from a text file. The file is never changed. Other words on the same line as a link are kept as a note, and links you already have are skipped. If you add links while looking at a playlist, they go into that playlist too.
+
+If a card has no picture or title, choose **Try again**, or fill it in with **Edit**. 
+
+**X posts** show text at first; pictures appear once the download tools are installed. X keeps some posts from other apps, such as private and age-restricted ones. Those can't be previewed or played here, but **Open on X** opens them.
 
 ## Finding and organizing
 
+- **Details, Pictures or Names** changes how much each item shows. The slider changes the size. In every view, right-click an item for its menu.
+- **Hide items without a picture** leaves out links that no longer work, and anything else that has no preview.
 - **Search** looks at titles, descriptions, notes, authors, links and tags in the current view.
 - **Playlists:** press **+** beside Playlists. Drag cards onto a playlist's name to add them. Inside a playlist, drag a card onto another to put it before that one.
 - **Tags:** add them with **Edit**. Each tag appears in the side menu.

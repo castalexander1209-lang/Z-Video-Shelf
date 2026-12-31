@@ -1,5 +1,13 @@
 # What changed
 
+## 1.2.0
+
+- Add videos, audio and photos from your computer, by choosing them or dropping them on the app
+- Three ways to see the library: Details, Pictures or Names, with a size slider
+- Hide items without a picture, such as links that no longer work
+- Files without a picture get one from the video itself
+- X posts: sturdier previews and players, clearer messages when X keeps a post from other apps, and a quick way to open it on X
+
 ## 1.1.0
 
 - Players show only the picture. Titles and controls appear while the mouse is over them

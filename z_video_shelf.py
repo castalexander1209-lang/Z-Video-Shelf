@@ -62,7 +62,7 @@ class Problem(Exception):
 
 ITEM = {"url": "", "site": "", "note": "", "title": "", "description": "", "author": "", "thumb": "",
         "status": "ready", "added": 0, "kind": "video", "tags": [], "fav": False, "watched": False,
-        "file": "", "embed": None, "clipOf": "", "start": 0, "end": 0}
+        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0}
 
 
 def load():
@@ -76,6 +76,9 @@ def load():
             db.update(saved)
             db["settings"] = settings
             db["items"] = [dict(ITEM, **v) for v in db["items"]]
+            for v in db["items"]:
+                if x_id(v["url"]) and v["status"] == "failed":
+                    v["status"] = "pending"  # X posts are worth another try after an update
         except (ValueError, OSError, AttributeError, TypeError):
             # Never overwrite a list we could not read.
             os.replace(DB, DB + ".unreadable-" + time.strftime("%Y%m%d-%H%M%S"))
@@ -344,17 +347,28 @@ def lookup(url):
     if x_id(url):
         # X gives the words and the author here, but no picture.
         try:
-            d = oembed("https://publish.twitter.com/oembed?omit_script=1&dnt=true&url="
-                       + urllib.parse.quote("https://twitter.com/i/status/" + x_id(url), safe=""))
+            d = {}
+            for home, site in (("publish.x.com", "https://x.com"), ("publish.twitter.com", "https://twitter.com")):
+                try:
+                    d = oembed("https://%s/oembed?omit_script=1&dnt=true&url=%s" % (
+                        home, urllib.parse.quote("%s/i/status/%s" % (site, x_id(url)), safe="")))
+                except Exception:
+                    continue
+                if d.get("html"):
+                    break
             m = re.search(r"<p[^>]*>(.*?)</p>", d.get("html", ""), re.S)
             words = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", m.group(1)))) if m else ""
             words = re.sub(r"(?:https?://t\.co/\S+|pic\.(?:twitter|x)\.com/\S+)", "", words).strip()
             line = re.sub(r"\s+", " ", words)
             fill(author=d.get("author_name"), description=words if len(line) > 90 else "",
                  title=(line[:90].rsplit(" ", 1)[0] + "…" if len(line) > 90 else line)
-                 or "Post by " + d.get("author_name", "someone on X"))
+                 or ("Post by " + d["author_name"] if d.get("author_name") else ""))
         except Exception:
             pass
+        # X tells apps nothing about some posts, such as private or age-restricted ones. The link still names the account.
+        who = re.match(r"/(\w{1,15})/status", urllib.parse.urlsplit(url).path)
+        if who and who.group(1).lower() != "i":
+            fill(author="@" + who.group(1), title="Post by @" + who.group(1))
         return info
     if host == "vimeo.com":
         from_oembed("https://vimeo.com/api/oembed.json?url=" + quoted)
@@ -544,14 +558,18 @@ def do_player(body):
     with lock:
         v = find(body.get("id"))
         url, src = v["url"], v["embed"]
+    if not url:
+        return {"type": "none"}
     if urllib.parse.urlsplit(url).path.lower().endswith(AUDIO_EXT + VIDEO_EXT):
         return {"type": "media", "src": url}
     if not src:
         try:
-            src = known_embed(url) or page_embed(url)
+            src = known_embed(url)
+            if not src:
+                src = page_embed(url)
+                if src and framing_blocked(src):
+                    src = None
         except Exception:
-            src = None
-        if src and framing_blocked(src):
             src = None
         if src:
             with lock:
@@ -619,7 +637,7 @@ def install_tools(update):
                         os.replace(os.path.join(TOOLS, base + ".part"), os.path.join(TOOLS, base))
             os.remove(part)
         with lock:
-            bare = [v for v in db["items"] if not v["thumb"] and v["kind"] == "video" and not v["clipOf"]]
+            bare = [v for v in db["items"] if not v["thumb"] and v["kind"] == "video" and v["url"] and not v["clipOf"]]
             for v in bare:
                 v["status"] = "pending"
                 pool.submit(fetch_preview, v["id"])
@@ -653,6 +671,8 @@ def do_download(body):
         raise Problem("The download tools are not installed yet.")
     with lock:
         v = find(body.get("id"))
+        if not v["url"]:
+            raise Problem("This came from your computer, so there is nothing to download.")
         if v["clipOf"]:
             raise Problem("Clips are made from a downloaded video, not downloaded themselves.")
         if jobs.get(v["id"], {}).get("state") in ("queued", "running"):
@@ -702,6 +722,10 @@ def run_download(vid):
                 job["pct"] = int(float(m.group(1)))
             elif line.startswith("ERROR:"):
                 last = line[6:].strip()
+                if x_id(url) and re.search(r"NSFW|authenticat|log.?in|not authorized|protected", last, re.I):
+                    last = "X only shows this post to people who are signed in."
+                elif x_id(url) and "No video" in last:
+                    last = "There is no video in this post."
         if p.wait():
             error = last or "The download did not finish."
     except Exception as e:
@@ -856,6 +880,8 @@ def do_cancel(body):
 def do_delete_file(body):
     with lock:
         v = find(body.get("id"))
+        if v["linked"]:
+            raise Problem("This is your own file, so the app won't delete it.")
         if v["file"] and os.path.exists(v["file"]):
             try:
                 os.remove(v["file"])
@@ -869,6 +895,7 @@ def do_delete_file(body):
 # ---------- photos ----------
 
 PHOTO_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp")
+FILE_KINDS = dict({e: "photo" for e in PHOTO_EXT}, **{e: "audio" for e in AUDIO_EXT}, **{e: "video" for e in VIDEO_EXT + (".mkv",)})
 photos = {}
 
 
@@ -929,6 +956,55 @@ def do_pick(body):
     if r.returncode:
         return {"typed": True}
     return {"path": os.path.normpath(r.stdout.decode("utf-8")) if r.stdout else ""}
+
+
+FILE_PICKER = """import sys, tkinter as tk
+from tkinter import filedialog
+r = tk.Tk(); r.withdraw(); r.attributes("-topmost", True)
+kinds = [("Videos, audio and photos", sys.argv[1]), ("All files", "*.*")]
+found = filedialog.askopenfilenames(parent=r, title="Choose videos, audio or photos", filetypes=kinds)
+sys.stdout.buffer.write("\\n".join(found).encode("utf-8"))
+"""
+
+
+def do_pick_files(body):
+    try:
+        r = subprocess.run([sys.executable, "-c", FILE_PICKER, " ".join("*" + e for e in FILE_KINDS)],
+                           capture_output=True, creationflags=NO_WINDOW)
+    except OSError:
+        return {"typed": True}
+    if r.returncode:
+        return {"typed": True}
+    return add_files([os.path.normpath(p) for p in r.stdout.decode("utf-8").splitlines() if p], True, body.get("playlist"))
+
+
+def do_add_paths(body):
+    paths = [os.path.expanduser(p.strip().strip('"')) for p in str(body.get("text", "")).splitlines() if p.strip()]
+    return add_files(paths, True, body.get("playlist"))
+
+
+def add_files(paths, linked, playlist=None, names=None):
+    """Make cards for files. A linked file stays where it is and is never deleted by the app."""
+    added, dupes, skipped = [], 0, []
+    with lock:
+        have = {os.path.normcase(v["file"]) for v in db["items"] if v["file"]}
+        for path in paths:
+            name = (names or {}).get(path) or os.path.basename(path)
+            kind = FILE_KINDS.get(os.path.splitext(path)[1].lower())
+            if not kind or not os.path.isabs(path) or not os.path.isfile(path):
+                skipped.append(name)
+            elif os.path.normcase(path) in have:
+                dupes += 1
+            else:
+                have.add(os.path.normcase(path))
+                added.append(dict(ITEM, id=uuid.uuid4().hex, title=os.path.splitext(name)[0], site="Your computer",
+                                  tags=[], kind=kind, file=path, linked=linked, added=int(time.time())))
+        if added:
+            db["items"][:0] = added
+            if playlist:
+                find(playlist, "playlists")["refs"] += ["v:" + v["id"] for v in added]
+            save()
+    return {"added": len(added), "duplicates": dupes, "skipped": skipped, "ids": [v["id"] for v in added]}
 
 
 def folder_arg(body):
@@ -1036,7 +1112,7 @@ def do_retry(body):
 
 
 def do_delete(body):
-    if body.get("file"):
+    if body.get("file") and not find(body.get("id"))["linked"]:
         do_delete_file(body)
     do_cancel(body)
     with lock:
@@ -1134,6 +1210,10 @@ def do_settings(body):
     with lock:
         if body.get("quality") in (480, 720, 1080, 2160):
             db["settings"]["quality"] = body["quality"]
+        if isinstance(body.get("view"), dict):
+            view = body["view"]
+            db["settings"]["view"] = {"mode": view.get("mode") if view.get("mode") in ("details", "pictures", "names") else "details",
+                                      "size": min(max(int(view.get("size") or 260), 90), 640), "hide": bool(view.get("hide"))}
         if "theme" in body:
             t = body["theme"]
             if t is not None:
@@ -1360,7 +1440,7 @@ ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
     "restore": do_restore, "player": do_player, "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
-    "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick,
+    "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
     "delete-playlist": do_delete_playlist, "layout": do_layout, "delete-layout": do_delete_layout,
     "settings": do_settings, "open-downloads": do_open_downloads, "import": do_import, "window": do_window, "handoff": do_handoff,
@@ -1374,7 +1454,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js",
           "/favicon.ico": ("icon.ico", "image/x-icon")}
 MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm", ".mkv": "video/webm",
                ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg",
-               ".wav": "audio/wav", ".flac": "audio/flac", ".avif": "image/avif", ".webp": "image/webp"}
+               ".wav": "audio/wav", ".flac": "audio/flac", ".oga": "audio/ogg", ".ogv": "video/ogg", ".bmp": "image/bmp", ".avif": "image/avif", ".webp": "image/webp"}
 CHUNK = 4 * 1024 * 1024
 RUNNING = current_version()
 windows = {"open": 0, "since": time.time() + 600}
@@ -1511,7 +1591,47 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             pass
 
+    def receive_file(self):
+        """Save a file that was dropped on the window. The browser gives its contents, not where it is."""
+        size = int(self.headers.get("Content-Length") or 0)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", query.get("name", [""])[0])
+        stem, ext = os.path.splitext(name)
+        folder = db["settings"]["downloadDir"]
+        os.makedirs(folder, exist_ok=True)
+        problem = None
+        if ext.lower() not in FILE_KINDS:
+            problem = "The app can't play %s files." % (ext or "these")
+        elif not size or size > shutil.disk_usage(folder).free - 200_000_000:
+            problem = "There isn't enough space for that file." if size else "That file is empty."
+        if problem:
+            self.close_connection = True
+            return self.reply(400, {"error": problem})
+        path = os.path.join(folder, "%s [zv-%s]%s" % (stem[:90].strip(" .") or "File", uuid.uuid4().hex[:12], ext.lower()))
+        left = size
+        try:
+            with open(path + ".part", "wb") as f:
+                while left:
+                    block = self.rfile.read(min(left, 1 << 20))
+                    if not block:
+                        raise ConnectionError
+                    f.write(block)
+                    left -= len(block)
+            os.replace(path + ".part", path)
+        except OSError:
+            if os.path.exists(path + ".part"):
+                os.remove(path + ".part")
+            raise
+        self.reply(200, add_files([path], False, query.get("playlist", [None])[0], {path: name}))
+
     def route_post(self):
+        # The special header can't be sent by another website without permission, which it never gets.
+        if urllib.parse.urlsplit(self.path).path == "/api/upload":
+            if not self.local() or not self.headers.get("X-Z-Video-Shelf"):
+                return self.reply(403, {"error": "Not allowed"})
+            if not self.unlocked():
+                return self.reply(401, {"error": "Locked"})
+            return self.receive_file()
         if not self.local() or self.headers.get_content_type() != "application/json":
             return self.reply(403, {"error": "Not allowed"})
         size = int(self.headers.get("Content-Length") or 0)
