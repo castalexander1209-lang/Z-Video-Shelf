@@ -43,6 +43,10 @@ DB = os.path.join(BASE, "library.json")
 PLAYERS = os.path.join(BASE, "players.json")
 LOCK_FILE = os.path.join(BASE, "lock.json")
 PORTS = range(8775, 8785)
+# Browsers allow six connections at a time to one port. Videos get these to themselves, so that many can play at once.
+MEDIA_PORTS = range(8786, 8850)
+MEDIA_SERVERS = 12
+media_ports = []
 UA = "Mozilla/5.0 (compatible; VideoShelf/1.0)"
 REPO = "castalexander1209-lang/Z-Video-Shelf"
 NO_WINDOW = 0x08000000 if WINDOWS else 0
@@ -563,6 +567,8 @@ def page_embed(url):
     return None
 
 
+finding = threading.BoundedSemaphore(4)  # the tool is heavy to start, so a few at a time is quicker overall
+found_streams = {}  # (link, quality) -> (token, when), so reopening a video is instant
 streams = collections.OrderedDict()  # token -> what a video needs to be fetched
 
 
@@ -574,7 +580,13 @@ def do_stream(body):
         raise Problem("This needs the download tools.")
     if not url:
         raise Problem("This has no link.")
+    key = (url, quality)
+    with lock:
+        known = found_streams.get(key)
+        if known and not body.get("fresh") and known[0] in streams and time.time() - known[1] < 1200:
+            return {"type": "media", "src": "/stream/%s/0" % known[0]}
     ok = "[protocol^=http][protocol!*=dash]"
+    finding.acquire()
     try:
         r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
                             "--socket-timeout", "20", "--encoding", "utf-8", "-S", "res:%d,vcodec:h264,proto:https" % quality,
@@ -582,6 +594,8 @@ def do_stream(body):
                            capture_output=True, stdin=subprocess.DEVNULL, timeout=75, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise Problem("The site took too long to answer.")
+    finally:
+        finding.release()
     try:
         d = json.loads(r.stdout.decode("utf-8", "replace")) or {}
         d = (d.get("entries") or [d])[0]
@@ -596,7 +610,8 @@ def do_stream(body):
     token = uuid.uuid4().hex
     with lock:
         streams[token] = {"urls": [source], "headers": headers}
-        while len(streams) > 60:
+        found_streams[key] = (token, time.time())
+        while len(streams) > 200:
             streams.popitem(last=False)
     return {"type": "media", "src": "/stream/%s/0" % token}
 
@@ -1598,7 +1613,18 @@ class Handler(BaseHTTPRequestHandler):
         """Refuse requests that other websites try to send to this app."""
         port = self.server.server_port
         origin = self.headers.get("Origin")
-        return self.headers.get("Host") == "127.0.0.1:%d" % port and origin in (None, "http://127.0.0.1:%d" % port)
+        home = serving[0] if serving else port
+        return self.headers.get("Host") == "127.0.0.1:%d" % port and origin in (None, "http://127.0.0.1:%d" % home)
+
+    def end_headers(self):
+        # Lets the app's own page, and no other, use pictures from videos that come through the media ports.
+        origin = self.headers.get("Origin") if getattr(self, "headers", None) else None
+        if origin and serving and origin == "http://127.0.0.1:%d" % serving[0]:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length")
+            self.send_header("Vary", "Origin")
+        super().end_headers()
 
     def unlocked(self):
         r = password_record()
@@ -1617,6 +1643,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return self.reply(403, {"error": "Not allowed"})
         path = urllib.parse.urlsplit(self.path).path
+        if self.server.server_port in media_ports and not re.match(r"/(?:media|stream|events)\b", path):
+            return self.reply(404, {"error": "Not found"})
         if path in STATIC:
             name, ctype = STATIC[path]
             with open(os.path.join(UI, name), "rb") as f:
@@ -1624,7 +1652,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             return self.reply(200, {"app": "z-video-shelf", "version": RUNNING})
         if path == "/api/auth":
-            return self.reply(200, {"setup": not password_record(), "unlocked": bool(password_record()) and self.unlocked()})
+            return self.reply(200, {"ports": media_ports, "setup": not password_record(), "unlocked": bool(password_record()) and self.unlocked()})
         if path == "/events":
             return self.stay_open()
         if not self.unlocked():
@@ -1787,8 +1815,20 @@ class Handler(BaseHTTPRequestHandler):
             raise
         self.reply(200, add_files([path], False, query.get("playlist", [None])[0], {path: name}))
 
+    def do_OPTIONS(self):
+        # Asked before a request for part of a video, for some kinds of request.
+        if not self.local():
+            return self.reply(403, {"error": "Not allowed"})
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Headers", "Range")
+        self.send_header("Access-Control-Allow-Methods", "GET")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def route_post(self):
         # The special header can't be sent by another website without permission, which it never gets.
+        if self.server.server_port in media_ports:
+            return self.reply(404, {"error": "Not found"})
         if urllib.parse.urlsplit(self.path).path == "/api/upload":
             if not self.local() or not self.headers.get("X-Z-Video-Shelf"):
                 return self.reply(403, {"error": "Not allowed"})
@@ -2096,6 +2136,15 @@ def main():
         return alert("Z Video Shelf could not start: ports 8775-8784 are all in use.")
     load()
     serving.append(port)
+    for p in MEDIA_PORTS:
+        if len(media_ports) == MEDIA_SERVERS:
+            break
+        try:
+            extra = Server(("127.0.0.1", p), Handler)
+        except OSError:
+            continue
+        media_ports.append(p)
+        threading.Thread(target=extra.serve_forever, daemon=True).start()
     threading.Thread(target=scan_photos, daemon=True).start()
     for v in db["items"]:
         if v["status"] == "pending":

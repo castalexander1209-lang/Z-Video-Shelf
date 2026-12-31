@@ -447,10 +447,9 @@ function addPanel(ref, { queue, rect, i = 0, time = 0, paused = false, sound, lo
   p.el.onpointerdown = e => { raise(p); if (!e.target.closest('button,input,.grip,.ctl')) grab(e, p, 'move') };
   p.el.ondblclick = e => { if (S.settings.dblclick !== false && !e.target.closest('button,input,.ctl')) fill(p) };
   // An embedded player gets the mouse after a click, and gives it back when the mouse leaves.
-  p.el.onpointerleave = () => p.el.classList.remove('live');
+  p.el.onpointerleave = () => { p.el.classList.remove('live'); if (document.activeElement?.tagName === 'IFRAME') { document.activeElement.blur(); focus() } };
   p.el.onkeydown = e => {
     if (e.target !== p.el) return;
-    if (e.key === ' ') { e.preventDefault(); return void control(p, !isOn(p)) }
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
     e.preventDefault(); arranged = true; const b = boxOf(p);
     if (e.shiftKey) { const k = 1 + (d[0] || -d[1]) * .05; if (b.w * k > 120) { b.w *= k; b.h *= k } } else { b.l += d[0] * 15; b.t += d[1] * 15 }
@@ -597,6 +596,15 @@ function shiftSlider() {
   box.append(i, out); return box;
 }
 async function closeWindow() { const title = document.title; window.close(); await new Promise(r => setTimeout(r, 400)); await api('close-window', { title }).catch(() => { }); setTimeout(() => toast('Close this window with Alt+F4.'), 1500) }
+/* Space plays or pauses the video under the mouse, or all of them when the mouse isn't on one. */
+let spaceUsed = false;
+addEventListener('keydown', e => {
+  if (e.key !== ' ' || e.ctrlKey || e.altKey || e.metaKey || view !== 'work' || $('app').hidden || document.querySelector('dialog[open],#menu:popover-open')) return;
+  const t = e.target; if (t.matches('textarea,select,input:not([type=range])') || t.matches('button:focus-visible')) return;
+  e.preventDefault(); spaceUsed = true; if (e.repeat || !panels.length && team().length < 2) return;
+  const p = panels.find(p => p.el.matches(':hover')) || panels.find(p => p.el.matches(':focus-visible')); p ? tap(p) : playAll();
+}, true);
+addEventListener('keyup', e => { if (e.key === ' ' && spaceUsed) { spaceUsed = false; e.preventDefault() } }, true);
 function tap(p) { if (p.screen.querySelector('video')) control(p, !isOn(p)); else if (p.screen.querySelector('iframe')) p.el.classList.add('live') }
 /* Clicking inside an embedded player should bring its panel forward too. */
 addEventListener('blur', () => setTimeout(() => { const p = panels.find(p => p.el.contains(document.activeElement)); if (p) raise(p) }));
@@ -616,16 +624,20 @@ function control(p, go) {
 function start(p, m) {
   const from = m.ended ? 0 : m.currentTime, turn = p.turn; clearTimeout(p.check);
   m.play().catch(e => { if (e.name === 'NotAllowedError' && !p.dead) { m.muted = true; m.play().then(() => toast('The browser only allowed a video to start without sound. Use its speaker button.')).catch(() => { }) } });
+  // Waiting for data is not being stuck, so a slow site gets longer.
   const look = tries => { p.check = setTimeout(() => {
     if (p.dead || turn !== p.turn || !p.el.contains(m) || m.paused || m.ended || m.seeking || Math.abs(m.currentTime - from) > .05) return;
     if (tries) return look(tries - 1);
     if (Date.now() - (p.renewed || 0) < 20000) return message(p, thing(p.ref), 'This video stopped arriving.'); // it was just tried
-    p.renewed = Date.now(); p.time = m.currentTime; p.paused = false; show(p) }, 2500) };
-  look(m.currentSrc.includes('/stream/') ? 2 : 1);
+    p.renewed = Date.now(); p.fresh = true; p.time = m.currentTime; p.paused = false; show(p) }, 2500) };
+  look(m.currentSrc.includes('/stream/') ? 9 : 2);
 }
 /* Seconds into the video, or null when the site doesn't say. */
 function position(p) { const m = p.screen.querySelector('video'); if (m) return m.readyState ? m.currentTime : p.want || 0; return p.screen.querySelector('iframe') ? p.at ?? null : 0 }
 /* Whether it is playing, asked of the video itself where there is one, so a note kept here can't go out of date. */
+/* Each player gets its video through one of several ports, because a browser only makes six connections to any one. */
+let ports = [], nextPort = 0;
+const through = src => ports.length && src.startsWith('/') ? 'http://127.0.0.1:' + ports[nextPort++ % ports.length] + src : src;
 const isOn = p => { const m = p.screen.querySelector('video'); return m ? !m.paused && !m.ended : !!p.on };
 const setOn = (p, on) => { p.on = on; p.el.classList.toggle('on', on); labelPlay() };
 const teamOn = () => panels.some(isOn) || team().some(w => w.id !== me && w.on);
@@ -701,9 +713,9 @@ async function show(p) {
     m.onended = () => ended(p, t.v); m.onerror = () => {
       if (!m.getAttribute('src')) return; if (!src.startsWith('/stream/')) return message(p, t, 'This file won’t play here.');
       // Addresses of streamed videos run out after a while. Ask for a new one, once.
-      if (Date.now() - (p.renewed || 0) > 60000) { p.renewed = Date.now(); p.time = m.currentTime || at; p.paused = m.paused && m.readyState > 0; show(p) } else message(p, t, 'The site stopped sending this video.') };
+      if (Date.now() - (p.renewed || 0) > 60000) { p.renewed = Date.now(); p.fresh = true; p.time = m.currentTime || at; p.paused = m.paused && m.readyState > 0; show(p) } else message(p, t, 'The site stopped sending this video.') };
     m.onloadedmetadata = () => { if (at) m.currentTime = at; if (m.videoWidth) setRatio(p, m.videoWidth / m.videoHeight) };
-    m.onresize = () => { if (m.videoWidth) setRatio(p, m.videoWidth / m.videoHeight) }; m.src = src;
+    m.onresize = () => { if (m.videoWidth) setRatio(p, m.videoWidth / m.videoHeight) }; if (src.startsWith('/')) m.crossOrigin = 'use-credentials'; m.preload = 'auto'; m.src = through(src);
     p.screen.replaceChildren(m, ...(t.v.kind === 'audio' && !t.pic ? [el('div', 'sound', t.title)] : []), mediaControls(p, m));
     if (t.v.kind === 'audio') { if (t.pic) { const i = new Image(); i.onload = () => setRatio(p, i.naturalWidth / i.naturalHeight); i.src = t.pic } else setRatio(p, 16 / 9) }
   };
@@ -722,7 +734,7 @@ async function show(p) {
   const own = p.force ? p.force === 'app' : r.type === 'none' || site === 'platform.twitter.com' || (S.settings.player === 'app' && !keep);
   if (own && r.type !== 'media' && S.tools.ready) {
     if (!p.dead && turn === p.turn) p.screen.replaceChildren(el('div', 'msg', 'Finding the video…'));
-    try { r = await api('stream', { id: t.v.id }) } catch (e) { why = e.message }
+    try { r = await api('stream', { id: t.v.id, fresh: !!p.fresh }); p.fresh = false } catch (e) { why = e.message }
   }
   if (p.dead || turn !== p.turn) return;
   if (r.type === 'media') return local(r.src);
@@ -1094,8 +1106,8 @@ async function begin() { $('gate').hidden = true; $('app').hidden = false; await
   }
 }
 (async () => {
-  new EventSource('/events');
-  const a = await (await fetch('/api/auth')).json();
+  const a = await (await fetch('/api/auth')).json(); ports = a.ports || []; nextPort = Math.floor(Math.random() * (ports.length || 1));
+  new EventSource(through('/events'));
   if (a.unlocked) return begin();
   $('gate').hidden = false; $('gateAgain').hidden = $('gateSkip').hidden = !a.setup;
   $('gateText').textContent = a.setup ? 'Choose a password. You’ll type it each time you open the app.' : 'Type your password to open your library.';

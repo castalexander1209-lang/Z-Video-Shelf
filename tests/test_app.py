@@ -232,6 +232,25 @@ class Running(unittest.TestCase):
         self.assertEqual(self.ask("/api/delete", {"id": first["ids"][0], "file": True})[0], 200)
         self.assertTrue(os.path.exists(mine))
 
+    def test_media_ports_only_serve_media_to_this_app(self):
+        self.ask("/api/setup", {"password": ""})
+        port = json.loads(self.ask("/api/auth")[1])["ports"][0]
+
+        def ask(path, **headers):
+            request = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), headers=headers)
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as r:
+                    return r.status, r.headers
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers
+
+        self.assertEqual(ask("/")[0], 404)
+        self.assertEqual(ask("/api/auth")[0], 404)
+        self.assertEqual(ask("/media/" + "0" * 32, Origin="https://example.com")[0], 403)
+        self.assertIsNone(ask("/media/" + "0" * 32, Origin="https://example.com")[1]["Access-Control-Allow-Origin"])
+        self.assertEqual(ask("/media/" + "0" * 32, Origin="http://127.0.0.1:8775")[1]["Access-Control-Allow-Origin"],
+                         "http://127.0.0.1:8775")
+
     def test_dropped_files_are_copied(self):
         self.ask("/api/setup", {"password": ""})
 

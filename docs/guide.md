@@ -31,7 +31,8 @@ Players show only their picture. Point at one to see its title and controls.
 | Move it | Drag the picture |
 | Resize it | Drag any edge or corner. It keeps its proportions |
 | Fill the workspace | Double-click it. This can be turned off in Settings |
-| Use the keyboard | Select the player. Space plays, arrow keys move, and Shift with the arrow keys resizes |
+| Play or pause by keyboard | Space. It works on the video under the mouse, or on all of them when the mouse isn't on one |
+| Move by keyboard | Select the player. Arrow keys move, and Shift with the arrow keys resizes |
 | Change speed, repeat, make a clip, use a frame | **⋯** on the player |
 | Play or pause everything | **Play all / Pause all** |
 | Mute or unmute everything | **Mute all / Unmute all**. Each video keeps its own volume |
