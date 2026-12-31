@@ -225,9 +225,13 @@ function current() {
 }
 const allTags = () => { const m = new Map(); S.items.forEach(v => v.tags.forEach(t => { const k = t.toLowerCase(), h = m.get(k) || { name: t, n: 0 }; h.n++; m.set(k, h) })); return [...m.values()].sort((a, b) => a.name.localeCompare(b.name)) };
 
+const places = new Map();
 function go(v) {
-  if (view !== v) { $('search').value = ''; $('library').scrollTop = 0; setSelecting(false) }
-  view = v; shown = PAGE; draw();
+  if (view === v) return draw();
+  // Each section keeps its place: how far down it was, how much was showing, and any search.
+  if (view !== 'work') places.set(view, { top: $('library').scrollTop, shown, search: $('search').value });
+  const was = places.get(v) || { top: 0, shown: PAGE, search: '' }; setSelecting(false);
+  view = v; if (v !== 'work') { shown = was.shown; $('search').value = was.search } draw(); if (v !== 'work') $('library').scrollTop = was.top;
   if (v === 'photos') rescan();
 }
 async function rescan() { try { photos = (await api('scan')).photos; draw() } catch (e) { toast(e.message) } }

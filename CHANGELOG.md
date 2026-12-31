@@ -1,5 +1,9 @@
 # What changed
 
+## 1.8.1
+
+- Each section stays where you left it when you go to another one and come back
+
 ## 1.8.0
 
 - Open videos right in the library instead of the workspace, with a switch above the cards. Esc closes the video, the arrow keys go to the next or previous one, and Space plays or pauses
