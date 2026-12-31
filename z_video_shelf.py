@@ -17,6 +17,7 @@ import mimetypes
 import os
 import re
 import secrets
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -1992,6 +1993,7 @@ def do_quit(body):
 # This locks the app. It does not encrypt the files on disk.
 
 sessions = set()
+here = set()  # the ones for windows on this computer; phones have their own
 
 
 def password_record():
@@ -2066,7 +2068,21 @@ def do_lock(body):
     return {"ok": True}
 
 
-PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
+def lock_here():
+    """Ask for the password again on this computer. A phone that is watching isn't interrupted."""
+    sessions.difference_update(here)
+    here.clear()
+
+
+def do_opening(body):
+    """The app was started again while it was still running in the background."""
+    with lock:
+        if windows["open"] <= 0:
+            lock_here()
+    return {"ok": True}
+
+
+PUBLIC = {"/api/setup": do_setup, "/api/login": do_login, "/api/opening": do_opening}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
     "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "signin-check": do_signin_check, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
@@ -2285,8 +2301,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"data: changed\n\n" if changes[0] != seen else b":\n\n")
                 seen = changes[0]
                 self.wfile.flush()
-                time.sleep(2)
-        except OSError:
+                # The window never sends anything here, so anything to read means it was closed.
+                if select.select([self.connection], [], [], 2)[0]:
+                    break
+        except (OSError, ValueError):
             pass
         finally:
             with lock:
@@ -2382,6 +2400,8 @@ class Handler(BaseHTTPRequestHandler):
         extra = ()
         if "_cookie" in result:
             result = dict(result)
+            if not self.remote():
+                here.add(result["_cookie"])
             extra = (("Set-Cookie", "zvs=%s; HttpOnly; SameSite=Strict; Path=/%s" % (
                 result.pop("_cookie"), "; Secure; Max-Age=43200" if self.remote() else "")),)
         self.reply(200, result, extra=extra)
@@ -2416,6 +2436,14 @@ def alert(text):
         ctypes.windll.user32.MessageBoxW(None, text, "Z Video Shelf", 0x10)
     else:
         print(text)
+
+
+def tell_opening(port):
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener.open(urllib.request.Request("http://127.0.0.1:%d/api/opening" % port, b"{}", {"Content-Type": "application/json"}), timeout=3).close()
+    except Exception:
+        pass  # an older copy is still running
 
 
 def already_running(port):
@@ -2637,6 +2665,8 @@ def watch_windows():
     while True:
         time.sleep(2)
         with lock:
+            if windows["open"] <= 0 and time.time() - windows["since"] > 8:
+                lock_here()
             busy = tools["busy"] or any(j["state"] in ("queued", "running") for j in jobs.values())
             # With phone access on, it stays ready for the phone until the person quits it in Settings.
             if not db["settings"].get("phone") and windows["open"] <= 0 and time.time() - windows["since"] > 8 and not busy:
@@ -2661,6 +2691,7 @@ def main():
             break
         if already_running(port):
             if show and "--background" not in sys.argv:
+                tell_opening(port)
                 open_window("http://127.0.0.1:%d/" % port)
             return
         try:

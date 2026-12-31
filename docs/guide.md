@@ -120,7 +120,7 @@ In **Settings**, pick a scheme or change any of the five colors to make your own
 
 ## Password
 
-Set, change or turn it off in **Settings**. **Lock** locks every open window. There is no reset link, because nothing leaves your computer. If you forget it, close the app and delete `lock.json` in the `.z-video-shelf` folder; the app then asks you to choose a new one. This is also why the password is a lock and not encryption.
+Set, change or turn it off in **Settings**. The app asks for it each time you open it after closing its last window, even if it kept running for your phone or a download. **Lock** locks every open window. There is no reset link, because nothing leaves your computer. If you forget it, close the app and delete `lock.json` in the `.z-video-shelf` folder; the app then asks you to choose a new one. This is also why the password is a lock and not encryption.
 
 ## If something goes wrong
 

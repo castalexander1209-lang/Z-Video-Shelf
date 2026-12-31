@@ -1,5 +1,9 @@
 # What changed
 
+## 1.9.2
+
+- The password is asked for every time the app is reopened, even if it was still running in the background for a phone or a download
+
 ## 1.9.1
 
 - Reddit videos play by themselves instead of inside a Reddit post, and get preview pictures. Reddit now wants a sign-in for this, which the app takes from Firefox if you allow it

@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -145,6 +146,47 @@ class Details(unittest.TestCase):
         self.assertEqual(v["title"], "My own title")
 
 
+class Reopening(unittest.TestCase):
+    """The password comes back when the app is reopened while it was still running."""
+
+    def setUp(self):
+        real, z.password_record = z.password_record, lambda: {"salt": "00", "hash": z.hash_password("open sesame", "00")}
+        self.addCleanup(setattr, z, "password_record", real)
+        self.server = z.Server(("127.0.0.1", 0), z.Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(z.sessions.clear)
+
+    def ask(self, path, body=None, cookie=""):
+        r = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path), body and json.dumps(body).encode(),
+                                   {"Content-Type": "application/json", "Cookie": cookie})
+        return urllib.request.urlopen(r, timeout=5)
+
+    def until(self, count):
+        end = time.time() + 1.5  # sooner than anyone could start the app again
+        while z.windows["open"] != count and time.time() < end:
+            time.sleep(0.02)
+        self.assertEqual(z.windows["open"], count)
+
+    def test_asks_again_once_the_last_window_closed(self):
+        cookie = self.ask("/api/login", {"password": "open sesame"}).headers["Set-Cookie"].split(";")[0]
+        unlocked = lambda: json.load(self.ask("/api/auth", cookie=cookie))["unlocked"]
+        z.sessions.add("a phone")
+        window = socket.create_connection(("127.0.0.1", self.port))
+        window.sendall(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % self.port)
+        self.until(1)
+        z.tell_opening(self.port)
+        self.assertTrue(unlocked(), "a second window while one is open")
+        window.close()
+        self.until(0)
+        self.assertTrue(unlocked(), "a window that only reloads")
+        z.tell_opening(self.port)
+        self.assertFalse(unlocked())
+        self.assertIn("a phone", z.sessions)
+
+
 class PhoneRules(unittest.TestCase):
     """What gets in through the private address, and what it may do."""
 
@@ -174,7 +216,7 @@ class PhoneRules(unittest.TestCase):
 
     def test_no_control_of_the_computer(self):
         for name in ("pick", "pick-files", "add-paths", "add-folder", "tools", "signin", "players", "settings", "update-app", "phone",
-                     "password", "quit", "import", "window", "open-downloads", "startup", "setup"):
+                     "password", "quit", "import", "window", "open-downloads", "startup", "setup", "opening"):
             self.assertNotIn(name, z.PHONE_MAY)
         self.assertTrue(z.PHONE_MAY <= {n[5:] for n in z.ACTIONS})
 
