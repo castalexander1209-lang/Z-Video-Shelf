@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -73,6 +74,8 @@ ITEM = {"url": "", "site": "", "note": "", "title": "", "description": "", "auth
 def load():
     for d in (THUMBS, PHOTO_THUMBS, TOOLS):
         os.makedirs(d, exist_ok=True)
+    for left in glob.glob(os.path.join(glob.escape(TOOLS), "session-*")):
+        shutil.rmtree(left) if os.path.isdir(left) else os.remove(left)
     if os.path.exists(DB):
         try:
             with open(DB, encoding="utf-8") as f:
@@ -498,22 +501,99 @@ def signin_ready():
     return choice == "firefox" or (choice == "file" and os.path.isfile(COOKIES))
 
 
+# The sites where being signed in matters most, and the cookie that shows it.
+KNOWN_SIGNINS = {"x.com": ("X", "auth_token"), "reddit.com": ("Reddit", "reddit_session")}
+
+
+def cookie_site(url):
+    site = site_of(url)
+    return {"twitter.com": "x.com", "redd.it": "reddit.com"}.get(site, site)
+
+
+def firefox_profiles():
+    roots = [os.path.join(os.environ.get("APPDATA", "-"), "Mozilla", "Firefox", "Profiles", "*"),
+             os.path.join(os.environ.get("LOCALAPPDATA", "-"), "Packages", "Mozilla.Firefox*", "LocalCache", "Roaming", "Mozilla", "Firefox", "Profiles", "*"),
+             os.path.join(os.path.expanduser("~"), ".mozilla", "firefox", "*")]
+    found = [os.path.join(p, "cookies.sqlite") for root in roots for p in glob.glob(root)]
+    return sorted((f for f in found if os.path.isfile(f)), key=os.path.getmtime, reverse=True)
+
+
+def firefox_cookies(site):
+    """One site's cookies from Firefox, as lines of a cookies file. Nothing else is taken.
+
+    Firefox keeps the newest ones in a second file until later, so both are read. Otherwise a fresh sign-in is missed.
+    """
+    best = []
+    for source in firefox_profiles():
+        folder = os.path.join(TOOLS, "session-" + uuid.uuid4().hex)
+        os.makedirs(folder)
+        try:
+            for end in ("", "-wal"):
+                if os.path.isfile(source + end):
+                    shutil.copyfile(source + end, os.path.join(folder, "c.sqlite" + end))
+            base = sqlite3.connect(os.path.join(folder, "c.sqlite"))
+            try:
+                rows = base.execute("select host, path, isSecure, expiry, name, value, originAttributes from moz_cookies "
+                                    "where host = ? or host like ?", (site, "%." + site)).fetchall()
+            finally:
+                base.close()
+        except (OSError, sqlite3.Error):
+            continue
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        lines = []
+        for host, path, secure, expiry, name, value, group in rows:
+            if group or re.search(r"[\t\r\n]", "%s%s%s%s" % (host, path, name, value)):
+                continue  # other groups are for separate Firefox containers
+            expiry = int(expiry or 0)
+            expiry = expiry // 1000 if expiry > 10 ** 11 else expiry  # newer versions count in thousandths
+            lines.append("\t".join([host, "TRUE" if host.startswith(".") else "FALSE", path, "TRUE" if secure else "FALSE", str(expiry), name, value]))
+        login = KNOWN_SIGNINS.get(site, ("", ""))[1]
+        if login and any("\t%s\t" % login in l for l in lines):
+            return lines
+        best = best or lines
+    return best
+
+
+def signed_in(site):
+    """Whether the chosen sign-in covers one of the known sites. None when that can't be told."""
+    if site not in KNOWN_SIGNINS or not signin_ready():
+        return None
+    if db["settings"]["signin"] == "firefox":
+        lines = firefox_cookies(site)
+    else:
+        with open(COOKIES, encoding="utf-8", errors="replace") as f:
+            lines = [l.replace("#HttpOnly_", "", 1) for l in f if l.replace("#HttpOnly_", "", 1).split("\t")[0].lstrip(".").endswith(site)]
+    return any("\t%s\t" % KNOWN_SIGNINS[site][1] in l for l in lines)
+
+
+def do_signin_check(body):
+    return {"sites": [[name, signed_in(site)] for site, (name, _) in KNOWN_SIGNINS.items()]}
+
+
 class SignIn:
     """Options that let the download tool use the person's sign-in for a link, if they allowed it."""
 
     def __init__(self, url):
-        self.args, self.copy = [], None
-        if signin_ready() and site_of(url) in wants_signin:
-            if db["settings"]["signin"] == "firefox":
-                self.args = ["--cookies-from-browser", "firefox"]
-            else:
-                # The tool writes to the file it is given, so it gets a copy.
-                self.copy = os.path.join(TOOLS, "session-%s.txt" % uuid.uuid4().hex)
+        self.url, self.args, self.copy = url, [], None
 
     def __enter__(self):
-        if self.copy:
-            shutil.copyfile(COOKIES, self.copy)
-            self.args = ["--cookies", self.copy]
+        if not signin_ready() or site_of(self.url) not in wants_signin:
+            return self.args
+        # The tool writes to the file it is given, so it gets one of its own, which is removed afterwards.
+        copy = os.path.join(TOOLS, "session-%s.txt" % uuid.uuid4().hex)
+        if db["settings"]["signin"] == "file":
+            self.copy = copy
+            shutil.copyfile(COOKIES, copy)
+        else:
+            lines = firefox_cookies(cookie_site(self.url))
+            if not lines:
+                self.args = ["--cookies-from-browser", "firefox"]
+                return self.args
+            self.copy = copy
+            with open(copy, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# Netscape HTTP Cookie File\n" + "\n".join(lines) + "\n")
+        self.args = ["--cookies", self.copy]
         return self.args
 
     def __exit__(self, *_):
@@ -741,6 +821,13 @@ def do_stream(body):
         known = found_streams.get(key)
         if known and not body.get("fresh") and known[0] in streams and time.time() - known[1] < 1200:
             return {"type": "media", "src": "/stream/%s/0" % known[0]}
+    direct = re.fullmatch(r"https?://v\.redd\.it/(\w+)/?(?:\?.*)?", url)
+    if direct:
+        token = uuid.uuid4().hex
+        with lock:
+            streams[token] = {"urls": ["https://v.redd.it/%s/HLSPlaylist.m3u8" % direct.group(1)], "headers": {"User-Agent": UA}}
+            found_streams[key] = (token, time.time())
+        return {"type": "media", "src": "/stream/%s/0" % token}
     ok = "[protocol^=http][protocol!*=dash]"
     finding.acquire()
     try:
@@ -810,6 +897,10 @@ def do_looked(body):
 def friendly_error(url, text):
     x, reddit = x_id(url), reddit_post(url) or reddit_short(url)
     tried = signin_ready() and site_of(url) in wants_signin
+    if (x or reddit) and tried and (SIGNED_OUT.search(text) or "No video" in text) and signed_in(cookie_site(url)) is False:
+        name = "X" if x else "Reddit"
+        return ("You're not signed in to %s in Firefox. Sign in there, then open this again." % name if db["settings"]["signin"] == "firefox" else
+                "Your cookies file has no sign-in for %s. Choose a newer one in Settings." % name)
     if x and "No video" in text:
         # X answers the same for a post without a video and for one it hides from people who aren't signed in.
         return ("No video was found in this post." if tried else
@@ -1978,7 +2069,7 @@ def do_lock(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "signin-check": do_signin_check, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,

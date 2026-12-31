@@ -1,5 +1,11 @@
 # What changed
 
+## 1.9.1
+
+- Reddit videos play by themselves instead of inside a Reddit post, and get preview pictures. Reddit now wants a sign-in for this, which the app takes from Firefox if you allow it
+- A fresh sign-in in Firefox is noticed right away, only the needed site's cookies are read, and Settings shows which sites are signed in
+- A Reddit section in the side menu
+
 ## 1.9.0
 
 - Use your library on your iPhone, at home or away. Your computer does the work, and Tailscale connects the two privately. Off unless you turn it on in Settings

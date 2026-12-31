@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -184,7 +185,7 @@ class PhoneRules(unittest.TestCase):
 
 class SignIn(unittest.TestCase):
     X = "https://x.com/ann/status/123"
-    COOKIES = "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t1999999999\tname\tvalue\n"
+    COOKIES = "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t1999999999\tauth_token\tvalue\n"
 
     def setUp(self):
         os.makedirs(z.TOOLS, exist_ok=True)
@@ -207,6 +208,34 @@ class SignIn(unittest.TestCase):
             self.assertEqual(other, [])
         z.do_signin({"choice": "off"})
         self.assertFalse(os.path.exists(z.COOKIES))
+
+    def test_fresh_firefox_signin_for_one_site_only(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "cookies.sqlite")
+        base = sqlite3.connect(path)
+        self.addCleanup(base.close)
+        base.execute("pragma journal_mode=wal")
+        base.execute("create table moz_cookies (host, path, isSecure, expiry, name, value, originAttributes)")
+        base.commit()
+        base.execute("pragma wal_checkpoint(truncate)")
+        # As when Firefox is still open: these are only in the second file so far.
+        base.executemany("insert into moz_cookies values (?,?,?,?,?,?,?)", [
+            (".reddit.com", "/", 1, 1999999999000, "reddit_session", "abc", ""), (".notreddit.com", "/", 1, 1999999999, "other", "x", ""),
+            (".bank.example", "/", 1, 1999999999, "secret", "x", ""), (".reddit.com", "/", 1, 1999999999, "reddit_session", "work", "^userContextId=2")])
+        base.commit()
+        real, z.firefox_profiles = z.firefox_profiles, lambda: [path]
+        self.addCleanup(setattr, z, "firefox_profiles", real)
+        self.assertEqual(z.firefox_cookies("reddit.com"), [".reddit.com\tTRUE\t/\tTRUE\t1999999999\treddit_session\tabc"])
+        z.db["settings"]["signin"] = "firefox"
+        self.assertEqual(z.do_signin_check({})["sites"], [["X", False], ["Reddit", True]])
+        with z.SignIn("https://v.redd.it/abc") as args:
+            with open(args[1]) as f:
+                text = f.read()
+        self.assertIn("reddit_session", text)
+        self.assertNotIn("bank", text)
+        self.assertIn("not signed in to X in Firefox", z.friendly_error(self.X, "NSFW tweet requires authentication"))
+        self.assertEqual([n for n in os.listdir(z.TOOLS) if n.startswith("session-")], [])
 
     def test_other_sites_get_it_only_after_asking(self):
         z.do_signin({"choice": "file", "text": self.COOKIES})

@@ -27,7 +27,7 @@ function paint(theme) {
 
 /* ---------- library ---------- */
 const onX = v => /(^|\.)(x|twitter)\.com$/.test(v.site), isGif = p => /\.gif$/i.test(p.name);
-const VIEWS = [['all', 'All', () => true], ['video', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['fav', 'Favorites', v => v.fav], ['x', 'Twitter', onX], ['clips', 'Clips', v => v.clipOf], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf]];
+const VIEWS = [['all', 'All', () => true], ['video', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['fav', 'Favorites', v => v.fav], ['x', 'Twitter', onX], ['reddit', 'Reddit', v => /(^|\.)(reddit\.com|redd\.it)$/.test(v.site)], ['clips', 'Clips', v => v.clipOf], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf]];
 const ofItem = v => ({ ref: 'v:' + v.id, v, title: v.title || v.url || 'Untitled', pic: v.thumb && '/thumbs/' + v.thumb, img: v.image && (v.hasFile ? '/media/' + v.id : v.thumb && '/thumbs/' + v.thumb) });
 const ofPhoto = p => ({ ref: 'p:' + p.id, p, title: p.name, pic: (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when, img: '/photo/' + p.id + '?' + p.when });
 function thing(ref) { const id = ref.slice(2); if (ref[0] === 'v') { const v = S.items.find(v => v.id === id); return v && ofItem(v) } const p = photos.find(p => p.id === id); return p && ofPhoto(p) }
@@ -117,6 +117,7 @@ async function load(i) {
   const site = r.type === 'embed' ? new URL(r.src).hostname : '';
   if (r.type !== 'media' && !KEEP.test(site) && S.tools.ready) { try { r = await api('stream', { id: v.id }) } catch (e) { why = e.message } if (mine !== turn) return }
   if (r.type === 'media') return start(t, r.src, mine);
+  if (site === 'embed.reddit.com' && !/no video in this post/.test(why)) return say(why || 'Reddit didn’t give the app this video.', t);
   if (r.type === 'embed') { say(''); const f = el('iframe'); f.title = t.title; f.sandbox = 'allow-scripts allow-same-origin allow-forms allow-presentation'; f.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture'; f.referrerPolicy = 'strict-origin-when-cross-origin'; f.src = r.src; $('frame').hidden = false; $('frame').replaceChildren(f); return awake(false) }
   say(why || 'This link can’t be played on the phone.', t);
 }

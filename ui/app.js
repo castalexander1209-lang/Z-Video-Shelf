@@ -201,9 +201,10 @@ function thing(ref) {
 }
 const photoThing = p => ({ ref: 'p:' + p.id, p, title: p.name, pic: smallPhoto(p), img: '/photo/' + p.id + '?' + p.when });
 const smallPhoto = p => (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when;
+const onReddit = v => /(^|\.)(reddit\.com|redd\.it)$/.test(v.site);
 const onX = v => /(^|\.)(x|twitter)\.com$/.test(v.site);
 const KINDS = [['video', 'Videos'], ['gif', 'GIFs'], ['audio', 'Audio'], ['photo', 'Photos']];
-const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['x', 'Twitter', v => onX(v)],
+const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['x', 'Twitter', v => onX(v)], ['reddit', 'Reddit', v => onReddit(v)],
   ['fav', 'Favorites', v => v.fav], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['clips', 'Clips', v => v.clipOf], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf && !v.linked]];
 /* Pictures from the chosen folders are listed by what they are too. */
 const isGif = p => /\.gif$/i.test(p.name);
@@ -793,7 +794,9 @@ async function show(p) {
   p.why = why;
   if (p.dead || turn !== p.turn) return;
   if (r.kind && t.v.kind !== r.kind) { t.v.kind = r.kind; refresh().catch(() => { }) }
-  if (r.type === 'media') return local(r.src);
+  if (r.type === 'media') { opened(t.v); return local(r.src) }
+  // Reddit's own version is a whole post with buttons around it, so it is only shown when asked for, or when there is no video.
+  if (site === 'embed.reddit.com' && !p.force && !/no video in this post/.test(why)) return message(p, t, !S.tools.ready ? 'Reddit videos need the download tools.' : why || 'Reddit didn’t give the app this video.');
   if (r.type === 'none') return message(p, t, S.tools.ready ? 'The app couldn’t play this link. ' + why : 'The app couldn’t find this site’s player. With the download tools, it can usually play the video itself.');
   const src = new URL(r.src), f = el('iframe'), shield = el('div', 'shield'); f.title = t.title; shield.title = 'Drag to move. Click to use the player.';
   // No pop-ups, and no taking over the app window.
@@ -838,9 +841,10 @@ function xNote(p, t, text) {
 }
 function message(p, t, text) {
   const m = el('div', 'msg', text), r = el('div');
-  if (/signed in|sign-in/.test(text)) r.append(btn('Use my sign-in…', signinSettings, 'btn go'));
+  if (/signed in|sign-in/.test(text) && S.signin === 'off') r.append(btn('Use my sign-in…', signinSettings, 'btn go'));
   if (t.v.url && !S.tools.ready) r.append(btn('Get the download tools', async () => { if (await getTools()) show(p) }, 'btn go'));
   else if (canGet(t.v)) r.append(btn('Download it', () => download(t.v), 'btn go'));
+  if (onReddit(t.v)) r.append(btn('Try again', () => { p.fresh = true; show(p) }), btn('Show the Reddit post', () => { p.force = 'site'; show(p) }));
   if (t.v.url) r.append(btn('Open the website', () => window.open(t.v.url, '_blank', 'noopener'))); m.append(r); p.screen.replaceChildren(m);
 }
 
@@ -1005,6 +1009,10 @@ addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); co
 
 /* Items with a file but no picture get one here: a frame from the video, or a small copy of the photo. */
 const tried = new Set(); let making = false;
+/* Sites that turned out to need a sign-in: their other cards wait until one of their videos plays. */
+const shut = new Set();
+const shutName = v => onReddit(v) ? 'reddit' : v.site;
+function opened(v) { if (!shut.delete(shutName(v))) return; for (const o of S.items) if (shutName(o) === shutName(v)) tried.delete(o.id); makePictures() }
 async function makePictures() {
   if (making) return; making = true;
   try {
@@ -1012,9 +1020,9 @@ async function makePictures() {
       const v = S.items.find(v => v.hasFile && !v.thumb && v.kind !== 'audio' && !S.jobs[v.id] && !tried.has(v.id)); if (!v) break; tried.add(v.id);
       const frame = await firstFrame(v, '/media/' + v.id).catch(() => null); if (frame) await api('update', { id: v.id, frame }).then(() => refresh()).then(() => tell('changed'));
     }
-    // X shows pictures only through the download tool, by the same way its videos play. One post at a time, each at most weekly.
+    // X and Reddit show pictures only through the download tool, by the same way its videos play. One post at a time, each at most weekly.
     while (S.tools.ready && !S.tools.busy) {
-      const v = S.items.find(v => onX(v) && !v.hasFile && !v.thumb && v.status !== 'pending' && !tried.has(v.id) && Date.now() / 1000 - (v.looked || 0) > 604800); if (!v) break;
+      const v = S.items.find(v => (onX(v) || onReddit(v)) && !v.hasFile && !v.thumb && v.status !== 'pending' && !tried.has(v.id) && !shut.has(shutName(v)) && Date.now() / 1000 - (v.looked || 0) > 604800); if (!v) break;
       await findPicture(v, true);
     }
   } catch { } making = false;
@@ -1027,7 +1035,7 @@ async function findPicture(v, quiet) {
     if (!item(v.id)?.thumb) { const frame = await firstFrame(v, r.src).catch(() => null); if (frame && !item(v.id)?.thumb) { await api('update', { id: v.id, frame }); await refresh() } }
     tell('changed');
   } catch (e) { why = e.message }
-  if (!item(v.id)?.thumb) await api('looked', { id: v.id }).catch(() => { });
+  if (/signed in|sign-in/i.test(why)) shut.add(shutName(v)); else if (!item(v.id)?.thumb) await api('looked', { id: v.id }).catch(() => { });
   if (!quiet) toast(item(v.id)?.thumb ? 'Picture added' : why || 'No picture could be found.');
 }
 function firstFrame(v, src) {
@@ -1204,8 +1212,9 @@ function signinPart() {
   pick.type = 'file'; pick.accept = '.txt'; pick.hidden = true;
   const set = async (choice, text) => { try { await api('signin', { choice, text }); await refresh(); tell('changed'); openSettings(); toast(choice === 'off' ? 'Sign-in removed from the app.' : 'Done. Open the video again to try it.') } catch (e) { toast(e.message) } };
   pick.onchange = async () => { if (pick.files[0]) set('file', await pick.files[0].text()) };
+  const state = el('p'); state.hidden = true; if (S.signin !== 'off') api('signin-check').then(({ sites }) => { state.hidden = false; state.textContent = sites.map(([n, ok]) => n + ': ' + (ok ? 'signed in' : 'not signed in')).join(' · ') }).catch(() => { });
   const row = el('div', 'line'); row.append(el('span', '', now), ...(S.signin === 'off' ? [btn('Use Firefox', () => set('firefox')), btn('Use a cookies file…', () => pick.click())] : [btn('Stop using it', () => set('off'))]), pick);
-  box.append(el('h3', '', 'Videos that need you to sign in'), el('p', '', 'X and some other sites show certain videos, such as age-restricted ones, only to people who are signed in. The app can use your own sign-in for those. The simplest way is to sign in to the site once in Firefox, then choose Use Firefox. Chrome and Edge don’t allow this.'), row,
+  box.append(el('h3', '', 'Videos that need you to sign in'), el('p', '', 'X and some other sites show certain videos, such as age-restricted ones, only to people who are signed in. The app can use your own sign-in for those. The simplest way is to sign in to the site once in Firefox, then choose Use Firefox. Chrome and Edge don’t allow this. Reddit now asks this for all its videos.'), row, state,
     el('p', '', 'It is used only on the sites that ask for it, and only from this computer. A cookies file works like a password, so don’t share it. Sites may limit accounts that are used by other programs.'));
   return box;
 }

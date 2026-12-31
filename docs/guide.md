@@ -71,10 +71,10 @@ Drag a player past the edge of one window and drop it in another. A still pictur
 
 ## Videos that need you to sign in
 
-X hides age-restricted posts from anyone who isn't signed in, and some other sites do the same. The app can use your own sign-in for these:
+X hides age-restricted posts from anyone who isn't signed in. Reddit gives videos only to apps that are signed in, whatever the post. The app can use your own sign-in for these:
 
 1. Install [Firefox](https://www.mozilla.org/firefox/) if you don't have it, and sign in to the site there.
-2. In the app, open **Settings > Videos that need you to sign in** and choose **Use Firefox**.
+2. In the app, open **Settings > Videos that need you to sign in** and choose **Use Firefox**. It then shows whether you're signed in to X and Reddit.
 
 Chrome and Edge don't let other programs read their sign-ins. If you don't want Firefox, you can choose a cookies file in the Netscape `cookies.txt` format instead. The app keeps a copy until you choose **Stop using it**. Treat such a file like a password.
 
