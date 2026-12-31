@@ -168,23 +168,27 @@ const working = (id, j) => (item(id)?.clipOf ? 'Making clip: ' : 'Downloading: '
 const item = id => S.items.find(v => v.id === id);
 function thing(ref) {
   const id = ref.slice(2);
-  if (ref[0] === 'v') { const v = item(id); return v && { ref, v, title: v.title || v.url || 'Untitled', pic: v.thumb && '/thumbs/' + v.thumb, img: v.kind === 'photo' && v.hasFile && '/media/' + id } }
+  if (ref[0] === 'v') { const v = item(id); return v && { ref, v, title: v.title || v.url || 'Untitled', pic: v.thumb && '/thumbs/' + v.thumb, img: v.image && (v.hasFile ? '/media/' + id : v.thumb && '/thumbs/' + v.thumb) } }
   const p = photos.find(p => p.id === id); return p && photoThing(p);
 }
 const photoThing = p => ({ ref: 'p:' + p.id, p, title: p.name, pic: smallPhoto(p), img: '/photo/' + p.id + '?' + p.when });
 const smallPhoto = p => (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when;
-const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['fav', 'Favorites', v => v.fav], ['new', 'Not watched', v => !v.watched && !v.clipOf && v.kind !== 'photo'],
-  ['clips', 'Clips', v => v.clipOf], ['audio', 'Audio', v => v.kind === 'audio'], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf && !v.linked]];
+const KINDS = [['video', 'Videos'], ['gif', 'GIFs'], ['audio', 'Audio'], ['photo', 'Photos']];
+const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'],
+  ['fav', 'Favorites', v => v.fav], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['clips', 'Clips', v => v.clipOf], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf && !v.linked]];
+/* Pictures from the chosen folders are listed by what they are too. */
+const isGif = p => /\.gif$/i.test(p.name);
+const folderPhotos = id => id === 'gif' ? photos.filter(isGif) : id === 'photos' ? photos.filter(p => !isGif(p)) : [];
 const playlist = () => view.startsWith('pl:') && S.playlists.find(p => p.id === view.slice(3));
 
 function current() {
   const q = $('search').value.toLowerCase().split(/\s+/).filter(Boolean), pl = playlist();
   let list;
-  if (view === 'photos') list = [...S.items.filter(v => v.kind === 'photo').map(v => thing('v:' + v.id)), ...photos.map(photoThing)];
+  if (view === 'photos') list = [...S.items.filter(v => v.kind === 'photo').map(v => thing('v:' + v.id)), ...folderPhotos('photos').map(photoThing)];
   else if (pl) list = pl.refs.map(thing).filter(Boolean);
   else {
     const f = view.startsWith('tag:') ? v => v.tags.some(t => t.toLowerCase() === view.slice(4).toLowerCase()) : (VIEWS.find(x => x[0] === view) || VIEWS[0])[2];
-    list = S.items.filter(f).map(v => thing('v:' + v.id));
+    list = [...S.items.filter(f).filter(v => view !== 'all' || !look?.off?.includes(v.kind)).map(v => thing('v:' + v.id)), ...folderPhotos(view).map(photoThing)];
   }
   return q.length ? list.filter(t => {
     const s = (t.v ? [t.v.title, t.v.description, t.v.note, t.v.author, t.v.url, ...t.v.tags] : [t.title, t.p.folder]).join(' ').toLowerCase();
@@ -211,7 +215,7 @@ function drawSide() {
   work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); hold ??= setTimeout(() => go('work'), 600) } };
   work.ondragleave = () => { clearTimeout(hold); hold = null; work.classList.remove('drop') };
   work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
-  const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, S.items.filter(f).length)), nav('photos', 'Photos', photos.length + S.items.filter(v => v.kind === 'photo').length)];
+  const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, S.items.filter(f).length + folderPhotos(id).length))];
   out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
   S.playlists.forEach(p => {
     const b = nav('pl:' + p.id, p.name, p.refs.length);
@@ -277,7 +281,7 @@ function drawGrid() {
   $('count').textContent = list.length ? list.length + (view === 'photos' ? (list.length === 1 ? ' photo' : ' photos') : list.length === 1 ? ' item' : ' items') : '';
   const e = $('empty'); e.hidden = !!list.length; e.replaceChildren();
   if (!list.length) {
-    const [a, b] = all.length ? ['Everything here is hidden', 'None of these items has a picture. Turn off “Hide items without a picture” to see them.'] : $('search').value ? ['No matches', 'Try a different search.'] : view === 'photos' ? ['No photos yet', S.folders.length ? 'There are no pictures in the folders you picked.' : 'Choose a folder of photos. They stay where they are.']
+    const [a, b] = view === 'all' && !$('search').value && look.off.length && S.items.length ? ['Nothing to show', 'Turn on more types above to see the rest of your library.'] : all.length ? ['Everything here is hidden', 'None of these items has a picture. Turn off “Hide items without a picture” to see them.'] : $('search').value ? ['No matches', 'Try a different search.'] : view === 'photos' ? ['No photos yet', S.folders.length ? 'There are no pictures in the folders you picked.' : 'Choose a folder of photos. They stay where they are.']
       : pl ? ['This playlist is empty', 'Drag cards onto its name on the left, or use “Add to playlist” in a card’s More menu.']
       : S.items.length ? ['Nothing here yet', 'Items appear here as you mark, tag or download them.'] : ['Your shelf is empty', 'Choose “Add new” to paste links or pick files, or drop files here.'];
     e.append(el('strong', '', a), b);
@@ -328,7 +332,7 @@ function nameRow(t, pl, list) {
 }
 /* How the library is shown. Kept with the settings, so it is the same next time. */
 let look = null, lookTimer;
-const defaults = { mode: 'details', size: 260, hide: false };
+const defaults = { mode: 'details', size: 260, hide: false, off: [] };
 function setLook(change, quiet) { look = { ...look, ...change }; clearTimeout(lookTimer); lookTimer = setTimeout(() => api('settings', { view: look }).then(() => { S.settings.view = look }).catch(e => toast(e.message)), 400); if (!quiet) drawGrid() }
 const gridSize = n => Math.max(view !== 'photos' && look.mode === 'details' ? 190 : 90, n) + 'px';
 function drawViewBar(hidden) {
@@ -338,6 +342,10 @@ function drawViewBar(hidden) {
   if (photo || look.mode !== 'names') { const l = el('label', '', 'Size'), i = el('input'); i.type = 'range'; i.min = 90; i.max = 640; i.step = 10; i.value = look.size;
     i.oninput = () => { $('grid').style.setProperty('--size', gridSize(i.value)); setLook({ size: +i.value }, true) }; i.onchange = () => { i.blur(); drawGrid() }; l.append(i); parts.push(l) }
   if (!photo) { const l = el('label'), i = el('input'); i.type = 'checkbox'; i.checked = look.hide; i.onchange = () => setLook({ hide: i.checked }); l.append(i, 'Hide items without a picture' + (hidden ? ` (${hidden} hidden)` : '')); parts.push(l) }
+  if (view === 'all') {
+    const g = el('div', 'kinds'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Show'); g.append(el('span', '', 'Show'));
+    KINDS.forEach(([k, name]) => { const on = !look.off.includes(k), b = btn(name, () => setLook({ off: on ? [...look.off, k] : look.off.filter(x => x !== k) }), ''); b.setAttribute('aria-pressed', on); g.append(b) }); parts.push(g);
+  }
   box.replaceChildren(...parts);
 }
 function card(t, pl, list) {
@@ -345,7 +353,7 @@ function card(t, pl, list) {
   const start = tapped(t.ref, () => t.img ? openViewer(t.ref, list) : play([t.ref]));
   const pic = btn('', start, 'pic'); pic.tabIndex = -1; pic.setAttribute('aria-hidden', 'true');
   if (t.pic) pic.append(picture(t.pic)); else pic.textContent = v && v.status === 'pending' ? 'Getting preview…' : v ? v.site : '';
-  const badge = v ? [v.kind === 'audio' ? 'Audio' : v.kind === 'photo' && 'Photo', v.clipOf ? 'Clip ' + clock(v.end - v.start) : v.hasFile && v.url && 'Downloaded', v.watched && 'Watched'].filter(Boolean).join(' · ') : 'Photo';
+  const badge = v ? [{ audio: 'Audio', photo: 'Photo', gif: 'GIF' }[v.kind], v.clipOf ? 'Clip ' + clock(v.end - v.start) : v.hasFile && v.url && 'Downloaded', v.watched && 'Watched'].filter(Boolean).join(' · ') : isGif(t.p) ? 'GIF' : 'Photo';
   if (badge) pic.append(el('span', 'badge', badge));
   const b = el('div', 'body'), h = el('h2'), a = btn(t.title, start, ''); if (selecting) a.setAttribute('aria-pressed', picked.has(t.ref));
   h.append(a); b.append(h);
@@ -404,6 +412,7 @@ function drawSelBar() {
   const all = btn('Select all', () => { current().forEach(t => picked.add(t.ref)); drawGrid() });
   bar.replaceChildren(el('span', '', refs.length ? refs.length + ' selected' : 'Click items to select them'), all);
   if (refs.length) bar.append(btn('Open together', () => { done(); play(refs) }), btn('Add to playlist', () => choosePlaylist(refs, done)));
+  if (vids.length) { const kind = btn('Set type', () => menu(kind, KINDS.filter(k => k[0] !== 'photo').map(([k, name]) => [name, async () => { try { for (const id of vids) if (!item(id)?.image) await api('update', { id, kind: k }); await refresh(); tell('changed'); done() } catch (e) { toast(e.message) } }]))); bar.append(kind) }
   if (vids.length) bar.append(btn('Add tags', async () => { const t = await ask('Add tags', 'Separate tags with commas.', '', [['Add']]); if (t) { await act('tag', { ids: vids, tags: t.split(',') }); done() } }));
 }
 
@@ -440,7 +449,7 @@ function play(refs, inOrder) {
   fresh.slice(0, 12).forEach(r => addPanel(r));
   if (fresh.length > 12) toast('Opened the first 12. More than that at once gets very slow.');
 }
-function addPanel(ref, { queue, rect, i = 0, time = 0, paused = false, sound, loop = false, rate = 1, force } = {}) {
+function addPanel(ref, { queue, rect, i = 0, time = 0, paused = false, sound, loop, rate = 1, force } = {}) {
   const p = { ref, queue, i, time, paused, sound, loop, rate, force, x: 0, y: 0, w: .4, h: .4, ratio: 16 / 9 };
   p.el = el('section', 'panel'); p.bar = el('div', 'bar'); p.screen = el('div', 'screen'); p.el.tabIndex = 0;
   p.el.append(p.screen, p.bar, ...GRIPS.map(g => { const e = el('div', 'grip ' + g); e.onpointerdown = ev => grab(ev, p, g); return e }));
@@ -675,8 +684,8 @@ function ended(p, v) { if (v && !v.watched) act('update', { id: v.id, watched: t
 
 function panelMenu(anchor, p, t) {
   const m = p.screen.querySelector('video');
-  menu(anchor, [m && t.v.kind === 'video' || (t.v && t.v.url && !m) ? ['Use this frame as thumbnail', () => useFrame(p)] : null,
-    t.v && t.v.kind !== 'photo' && ['Make a clip…', () => openClipper(p)],
+  menu(anchor, [m && t.v.kind !== 'audio' || (t.v && t.v.url && !m) ? ['Use this frame as thumbnail', () => useFrame(p)] : null,
+    t.v && !t.v.image && ['Make a clip…', () => openClipper(p)],
     m && [m.loop ? 'Stop repeating' : 'Repeat', () => { p.loop = m.loop = !m.loop }],
     m && ['Speed: ' + m.playbackRate + '×', () => menu(anchor, ['Speed', ...[.25, .5, .75, 1, 1.25, 1.5, 2].map(s => [s + '×', () => { m.playbackRate = s }])])],
     t.v && t.v.url && !t.v.hasFile && p.el.classList.contains('embed') && ['Switch to the app’s player', () => switchPlayer(p)],
@@ -709,7 +718,7 @@ async function show(p) {
     // An old player can still report in after it was replaced; it must not speak for the new one.
     const current = () => p.el.contains(m); m.onplay = () => { m.dataset.began = 1; if (current()) setOn(p, true) }; m.onpause = () => current() && setOn(p, false);
     if (p.sound) { m.volume = p.sound.volume; m.muted = p.sound.muted } m.onvolumechange = () => { p.sound = { volume: m.volume, muted: m.muted }; if (current()) labelPlay() };
-    m.loop = p.loop; m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
+    p.loop ??= t.v.kind === 'gif' && !p.queue; m.loop = p.loop; m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
     m.onended = () => ended(p, t.v); m.onerror = () => {
       if (!m.getAttribute('src')) return; if (!src.startsWith('/stream/')) return message(p, t, 'This file won’t play here.');
       // Addresses of streamed videos run out after a while. Ask for a new one, once.
@@ -861,6 +870,7 @@ async function getTools() {
   if (S.tools.error) toast(S.tools.error); return S.tools.ready;
 }
 async function download(v) {
+  if (v.image) { if (await act('download', { id: v.id })) toast('Download started'); return }
   if (S.tools.busy) return toast('Still getting the download tools. Try again when they’re ready.');
   if (!S.tools.ready) {
     if (await ask('Get the download tools?', 'Downloading uses two free tools, yt-dlp and FFmpeg. This fetches them from their official GitHub pages (about 230 MB) and checks they are genuine.', null, [['Get them', true]])) {
@@ -959,7 +969,7 @@ async function makePictures() {
 }
 function firstFrame(v) {
   return new Promise((done, fail) => {
-    const photo = v.kind === 'photo', m = photo ? new Image() : el('video'), stop = setTimeout(() => { m.src = ''; fail() }, 15000);
+    const photo = v.image, m = photo ? new Image() : el('video'), stop = setTimeout(() => { m.src = ''; fail() }, 15000);
     const shoot = (w, h) => { clearTimeout(stop); if (!w) return fail(); const k = Math.min(1, 960 / Math.max(w, h)), c = el('canvas'); c.width = w * k; c.height = h * k; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(m, 0, 0, c.width, c.height); done(c.toDataURL('image/jpeg', .85).split(',')[1]); if (!photo) { m.removeAttribute('src'); m.load() } };
     m.onerror = () => { clearTimeout(stop); fail() };
     if (photo) m.onload = () => shoot(m.naturalWidth, m.naturalHeight);
@@ -984,12 +994,12 @@ $('addForm').onsubmit = async e => {
   } catch (x) { $('addErr').textContent = x.message } };
 let editing;
 function edit(v) {
-  editing = v.id; $('eTitle').value = v.title; $('eDesc').value = v.description; $('eNote').value = v.note; $('eTags').value = v.tags.join(', '); $('eKind').value = v.kind; $('eKind').closest('label').hidden = v.kind === 'photo'; $('eImg').value = ''; $('editErr').textContent = '';
+  editing = v.id; $('eTitle').value = v.title; $('eDesc').value = v.description; $('eNote').value = v.note; $('eTags').value = v.tags.join(', '); $('eKind').value = v.kind; $('eKind').closest('label').hidden = v.image; $('eImg').value = ''; $('editErr').textContent = '';
   $('tagList').replaceChildren(...allTags().map(t => { const o = el('option'); o.value = t.name; return o })); $('editDlg').showModal();
 }
 $('editForm').onsubmit = async e => {
   e.preventDefault();
-  try { await api('update', { id: editing, title: $('eTitle').value, description: $('eDesc').value, note: $('eNote').value, tags: $('eTags').value.split(','), kind: $('eKind').value || undefined, image: $('eImg').value }); $('editDlg').close(); await refresh(); tell('changed') }
+  try { await api('update', { id: editing, title: $('eTitle').value, description: $('eDesc').value, note: $('eNote').value, tags: $('eTags').value.split(','), kind: item(editing)?.image ? undefined : $('eKind').value, image: $('eImg').value }); $('editDlg').close(); await refresh(); tell('changed') }
   catch (x) { $('editErr').textContent = x.message } };
 
 /* ---------- full screen ---------- */

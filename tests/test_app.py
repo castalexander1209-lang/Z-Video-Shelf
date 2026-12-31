@@ -63,6 +63,10 @@ class Links(unittest.TestCase):
         self.assertEqual(z.guess_kind("https://soundcloud.com/a/b"), "audio")
         self.assertEqual(z.guess_kind("https://a.com/song.MP3"), "audio")
         self.assertEqual(z.guess_kind("https://vimeo.com/1"), "video")
+        for link in ("https://a.com/cat.GIF?x=1", "https://i.example.com/cat.gifv", "https://www.manygifs.com/watch/a", "https://media.giphy.com/x"):
+            self.assertEqual(z.guess_kind(link), "gif")
+        self.assertEqual(z.guess_kind("https://a.com/cat.jpg"), "photo")
+        self.assertEqual(z.guess_kind("https://gift.com/video/1"), "video")
 
 
 class Players(unittest.TestCase):

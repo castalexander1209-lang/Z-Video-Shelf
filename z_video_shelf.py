@@ -52,7 +52,7 @@ REPO = "castalexander1209-lang/Z-Video-Shelf"
 NO_WINDOW = 0x08000000 if WINDOWS else 0
 
 lock = threading.RLock()
-db = {"version": 2, "items": [], "playlists": [], "layouts": [], "folders": [],
+db = {"version": 3, "items": [], "playlists": [], "layouts": [], "folders": [],
       "settings": {"downloadDir": os.path.join(BASE, "downloads"), "quality": 1080}}
 trash = {}
 serving = []  # filled in once start-up is done
@@ -81,6 +81,15 @@ def load():
             db.update(saved)
             db["settings"] = settings
             db["items"] = [dict(ITEM, **v) for v in db["items"]]
+            if db.get("version", 0) < 3:
+                # GIFs used to be listed with videos and photos. Done once, so a type set by hand stays.
+                for v in db["items"]:
+                    if v["kind"] == "photo" and v["file"].lower().endswith(".gif") or \
+                            v["kind"] == "video" and guess_kind(v["url"]) in ("gif", "photo"):
+                        v["kind"] = "gif" if v["file"].lower().endswith(".gif") else guess_kind(v["url"])
+                        if is_image(v) and not v["file"] and not v["thumb"]:
+                            v["status"] = "pending"
+                db["version"] = 3
             for v in db["items"]:
                 if v["status"] == "failed" and (x_id(v["url"]) or reddit_post(v["url"]) or reddit_short(v["url"])):
                     v["status"] = "pending"  # these are worth another try after an update
@@ -280,7 +289,16 @@ def guess_kind(url):
     host, path = host_of(url), urllib.parse.urlsplit(url).path.lower()
     if path.endswith(AUDIO_EXT) or any(host == h or host.endswith("." + h) for h in AUDIO_HOSTS):
         return "audio"
+    if path.endswith((".gif", ".gifv")) or re.search(r"gifs?\.\w+$|(?:^|\.)(?:gfycat|giphy|tenor)\.com$", host):
+        return "gif"
+    if path.endswith(PHOTO_EXT):
+        return "photo"
     return "video"
+
+
+def is_image(v):
+    """Whether it is shown as a picture. A GIF can be a real .gif, or a short silent video."""
+    return (v["file"] or urllib.parse.urlsplit(v["url"]).path).lower().endswith(PHOTO_EXT)
 
 
 # ---------- fetching previews ----------
@@ -491,6 +509,8 @@ def fetch_preview(vid):
         path = urllib.parse.urlsplit(url).path
         if path.lower().endswith(AUDIO_EXT + VIDEO_EXT):
             info = {"title": urllib.parse.unquote(path.rsplit("/", 1)[-1].rsplit(".", 1)[0])}
+        elif path.lower().endswith(PHOTO_EXT):
+            info = {"title": urllib.parse.unquote(path.rsplit("/", 1)[-1].rsplit(".", 1)[0]), "image": url}
         else:
             info = lookup(url)
             if not info["image"]:
@@ -501,7 +521,7 @@ def fetch_preview(vid):
                     pass
         if info.get("image"):
             # Keep a local copy, because many sites' image addresses expire.
-            thumb = store_thumb(get(info["image"], 15_000_000)[0])
+            thumb = store_thumb(get(info["image"], 60_000_000 if info["image"] == url else 15_000_000)[0])
     except Exception:
         pass
     with lock:
@@ -846,7 +866,7 @@ def install_tools(update):
                         os.replace(os.path.join(TOOLS, base + ".part"), os.path.join(TOOLS, base))
             os.remove(part)
         with lock:
-            bare = [v for v in db["items"] if not v["thumb"] and v["kind"] == "video" and v["url"] and not v["clipOf"]]
+            bare = [v for v in db["items"] if not v["thumb"] and v["kind"] in ("video", "gif") and v["url"] and not v["clipOf"]]
             for v in bare:
                 v["status"] = "pending"
                 pool.submit(fetch_preview, v["id"])
@@ -876,10 +896,10 @@ def tools_ready():
 
 
 def do_download(body):
-    if not tools_ready():
-        raise Problem("The download tools are not installed yet.")
     with lock:
         v = find(body.get("id"))
+        if not tools_ready() and not is_image(v):
+            raise Problem("The download tools are not installed yet.")
         if not v["url"]:
             raise Problem("This came from your computer, so there is nothing to download.")
         if v["clipOf"]:
@@ -910,6 +930,24 @@ def run_download(vid):
         folder, quality = db["settings"]["downloadDir"], db["settings"]["quality"]
     tag = "[zv-%s]" % vid[:12]
     error, last = "", ""
+    if is_image(v):
+        # A picture is simply fetched; the video tool has nothing to do.
+        try:
+            os.makedirs(folder, exist_ok=True)
+            body = get(url, 200_000_000)[0]
+            if not image_type(body):
+                raise Problem("That link no longer leads to a picture.")
+            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", v["title"])[:90].strip(" .") or "Picture"
+            path = os.path.join(folder, "%s %s.%s" % (name, tag, image_type(body)))
+            with open(path, "wb") as f:
+                f.write(body)
+            with lock:
+                v["file"] = path
+                jobs.pop(vid, None)
+                save()
+        except Exception as e:
+            job.update(state="error", error=str(e)[:400])
+        return
     try:
         os.makedirs(folder, exist_ok=True)
         cmd = [tool("yt-dlp"), "--ignore-config", "--no-playlist", "--newline", "--progress", "--no-mtime",
@@ -1101,6 +1139,7 @@ def do_delete_file(body):
 
 PHOTO_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp")
 FILE_KINDS = dict({e: "photo" for e in PHOTO_EXT}, **{e: "audio" for e in AUDIO_EXT}, **{e: "video" for e in VIDEO_EXT + (".mkv",)})
+FILE_KINDS[".gif"] = "gif"
 photos = {}
 
 
@@ -1286,7 +1325,7 @@ def do_update(body):
         for k in ("fav", "watched"):
             if k in body:
                 v[k] = bool(body[k])
-        if body.get("kind") in ("video", "audio"):
+        if body.get("kind") in ("video", "audio", "gif", "photo"):
             v["kind"] = body["kind"]
         if "tags" in body:
             v["tags"] = clean_tags(body["tags"])
@@ -1444,7 +1483,8 @@ def do_settings(body):
         if isinstance(body.get("view"), dict):
             view = body["view"]
             db["settings"]["view"] = {"mode": view.get("mode") if view.get("mode") in ("details", "pictures", "names") else "details",
-                                      "size": min(max(int(view.get("size") or 260), 90), 640), "hide": bool(view.get("hide"))}
+                                      "size": min(max(int(view.get("size") or 260), 90), 640), "hide": bool(view.get("hide")),
+                                      "off": [k for k in ("video", "gif", "audio", "photo") if k in (view.get("off") or [])]}
         if "theme" in body:
             t = body["theme"]
             if t is not None:
@@ -1492,7 +1532,7 @@ def do_handoff(body):
 
 def do_state(body):
     with lock:
-        items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]))
+        items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]), image=is_image(v))
                  for v in db["items"]]
         # Copied as text while locked, so nothing changes halfway through sending it.
         return json.loads(json.dumps({"items": items, "playlists": db["playlists"], "layouts": db["layouts"], "folders": db["folders"],

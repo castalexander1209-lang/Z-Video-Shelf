@@ -13,6 +13,8 @@ If a card has no picture or title, choose **Try again**, or fill it in with **Ed
 ## Finding and organizing
 
 - **Details, Pictures or Names** changes how much each item shows. The slider changes the size. In every view, right-click an item for its menu.
+- **Videos, GIFs, Audio and Photos** each have a section in the side menu. In **All**, the **Show** buttons turn each type on or off.
+- **GIFs** are .gif pictures and links from GIF sites. Many sites, such as X and Reddit, post GIFs as short videos that can't be told apart. To move those, use **Edit > Type**, or **Select** and **Set type** for several.
 - **Hide items without a picture** leaves out links that no longer work, and anything else that has no preview.
 - **Search** looks at titles, descriptions, notes, authors, links and tags in the current view.
 - **Playlists:** press **+** beside Playlists. Drag cards onto a playlist's name to add them. Inside a playlist, drag a card onto another to put it before that one.

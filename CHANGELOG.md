@@ -1,5 +1,12 @@
 # What changed
 
+## 1.6.0
+
+- GIFs have their own section and type, separate from videos and photos. GIFs that are really short videos repeat by themselves
+- Buttons in All to show or hide videos, GIFs, audio and photos
+- Set the type of several items at once with Select
+- Links straight to a picture show the picture
+
 ## 1.5.1
 
 - Links to pages with an audio recording play in the app, without the download tools, and are listed under Audio
