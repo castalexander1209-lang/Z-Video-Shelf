@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# Contains CRLF line endings on purpose; leave as they are
+*.bat -text
+*.ico binary
+*.png binary

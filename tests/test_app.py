@@ -1,0 +1,208 @@
+"""Run with: python -m unittest discover tests   (no internet needed)"""
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+import zipfile
+
+HOME = tempfile.mkdtemp()
+os.environ["ZVS_HOME"] = HOME
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import z_video_shelf as z  # noqa: E402
+
+PROGRAM = ["z_video_shelf.py", "VERSION", "ui"]
+
+
+def copy_program(folder):
+    for name in PROGRAM:
+        src = os.path.join(ROOT, name)
+        (shutil.copytree if os.path.isdir(src) else shutil.copy2)(src, os.path.join(folder, name))
+
+
+def zipped(changes=None, leave_out=()):
+    """A zip laid out like GitHub's."""
+    files = {}
+    for name in PROGRAM:
+        src = os.path.join(ROOT, name)
+        for path in ([os.path.join(name, n) for n in os.listdir(src)] if os.path.isdir(src) else [name]):
+            with open(os.path.join(ROOT, path), "rb") as f:
+                files[path.replace(os.sep, "/")] = f.read()
+    files.update(changes or {})
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for path, data in files.items():
+            if path not in leave_out:
+                archive.writestr("Z-Video-Shelf-main/" + path, data)
+    return out.getvalue()
+
+
+class Links(unittest.TestCase):
+    def test_reading_links_and_notes(self):
+        self.assertEqual(z.parse_links("- watch later: https://youtu.be/dQw4w9WgXcQ?t=3"),
+                         [("https://youtu.be/dQw4w9WgXcQ?t=3", "watch later")])
+        self.assertEqual(z.parse_links("[Name](https://a.com/x_(y))"), [("https://a.com/x_(y)", "Name")])
+        self.assertEqual(z.parse_links("www.youtube.com/watch?v=dQw4w9WgXcQ, "),
+                         [("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "")])
+        self.assertEqual(z.parse_links("no links here"), [])
+
+    def test_same_video_is_recognized(self):
+        self.assertEqual(z.same_key("https://youtu.be/dQw4w9WgXcQ?si=q"),
+                         z.same_key("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=1"))
+        self.assertEqual(z.same_key("https://x.com/a/status/123?s=20"), z.same_key("https://twitter.com/i/status/123"))
+
+    def test_kinds(self):
+        self.assertEqual(z.guess_kind("https://soundcloud.com/a/b"), "audio")
+        self.assertEqual(z.guess_kind("https://a.com/song.MP3"), "audio")
+        self.assertEqual(z.guess_kind("https://vimeo.com/1"), "video")
+
+
+class Players(unittest.TestCase):
+    def test_built_in(self):
+        self.assertEqual(z.known_embed("https://vimeo.com/123"), "https://player.vimeo.com/video/123")
+        self.assertIn("/embed/dQw4w9WgXcQ", z.known_embed("https://youtu.be/dQw4w9WgXcQ"))
+        self.assertIsNone(z.known_embed("https://example.com/watch/5"))
+
+    def test_added_from_a_file(self):
+        good = {"players": [{"pattern": r"(?:www\.)?example\.com/watch/(\d+)", "embed": "https://example.com/e/%s"}]}
+        self.assertEqual(z.do_players({"text": json.dumps(good)}), {"count": 1})
+        self.addCleanup(os.remove, z.PLAYERS)
+        self.assertEqual(z.known_embed("https://www.example.com/watch/5"), "https://example.com/e/5")
+        for bad in ("nonsense", '{"players":[{"pattern":"a","embed":"https://b/%s"}]}',
+                    '{"players":[{"pattern":"(a)","embed":"javascript:%s"}]}'):
+            with self.assertRaises(z.Problem):
+                z.do_players({"text": bad})
+
+
+class Updates(unittest.TestCase):
+    def test_versions_compare_as_numbers(self):
+        self.assertGreater(z.version_key("1.10.0"), z.version_key("1.9.9"))
+        with self.assertRaises(z.Problem):
+            z.version_key("404: Not Found")
+
+    def test_broken_updates_are_refused(self):
+        with self.assertRaises(z.Problem):
+            z.unpack_update(zipped(leave_out=["ui/app.js"]))
+        with self.assertRaises(z.Problem):
+            z.unpack_update(zipped({"z_video_shelf.py": b"def broken("}))
+
+    def test_stray_files_are_left_out(self):
+        files = z.unpack_update(zipped({"../evil.py": b"x", "ui/../../evil.js": b"x", "other.exe": b"x"}))
+        self.assertFalse([f for f in files if "evil" in f or "other" in f])
+
+    def test_files_are_replaced_and_kept(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        copy_program(folder)
+        z.write_update(z.unpack_update(zipped({"VERSION": b"99.0.0\n"})), folder)
+        with open(os.path.join(folder, "VERSION")) as f:
+            self.assertEqual(f.read().strip(), "99.0.0")
+        with open(os.path.join(HOME, "previous-version", "VERSION")) as f:
+            self.assertEqual(f.read().strip(), z.current_version())
+
+
+class Running(unittest.TestCase):
+    """Starts the real program and talks to it."""
+
+    def setUp(self):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", 8775)) == 0:
+                self.skipTest("Close Z Video Shelf first, so the tests don't touch your library.")
+        self.folder, self.home = tempfile.mkdtemp(), tempfile.mkdtemp()
+        copy_program(self.folder)
+        self.start()
+
+    def tearDown(self):
+        self.program.kill()
+        self.program.wait()
+        shutil.rmtree(self.folder, ignore_errors=True)
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def start(self, *args):
+        self.program = subprocess.Popen([sys.executable, os.path.join(self.folder, "z_video_shelf.py"), "--no-window", *args],
+                                        env=dict(os.environ, ZVS_HOME=self.home))
+        for _ in range(60):
+            try:
+                if self.ask("/api/ping")[0] == 200:
+                    return
+            except OSError:
+                time.sleep(0.25)
+        self.fail("The program did not start.")
+
+    def ask(self, path, body=None, **headers):
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body).encode()
+        request = urllib.request.Request("http://127.0.0.1:8775" + path, data=body, headers=headers)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=10) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+
+    def test_password_and_other_websites(self):
+        self.assertEqual(self.ask("/api/state", {})[0], 401)
+        cookie = self.ask("/api/setup", {"password": "opensesame"})[2]["Set-Cookie"].split(";")[0]
+        self.assertEqual(self.ask("/api/state", {})[0], 401)
+        self.assertEqual(self.ask("/api/state", {}, Cookie=cookie)[0], 200)
+        self.assertEqual(self.ask("/api/state", {}, Cookie=cookie, Origin="https://example.com")[0], 403)
+        self.assertEqual(self.ask("/api/state", {}, Cookie=cookie, Host="example.com")[0], 403)
+        self.assertEqual(self.ask("/api/login", {"password": "wrong"})[0], 400)
+        self.ask("/api/lock", {}, Cookie=cookie)
+        self.assertEqual(self.ask("/api/state", {}, Cookie=cookie)[0], 401)
+        with open(os.path.join(self.home, "lock.json")) as f:
+            self.assertNotIn("opensesame", f.read())
+
+    def test_library_survives_a_restart_on_the_same_port(self):
+        self.ask("/api/setup", {"password": ""})
+        self.ask("/api/playlist", {"name": "Évening ☾"})
+        self.program.kill()
+        self.program.wait()
+        self.start("--restarted=8775")
+        state = json.loads(self.ask("/api/state", {})[1])
+        self.assertEqual([p["name"] for p in state["playlists"]], ["Évening ☾"])
+        self.assertEqual(state["version"], z.current_version())
+
+    def test_photos(self):
+        self.ask("/api/setup", {"password": ""})
+        pictures = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, pictures)
+        data = bytes(range(256)) * 10
+        with open(os.path.join(pictures, "one.jpg"), "wb") as f:
+            f.write(data)
+        found = json.loads(self.ask("/api/add-folder", {"path": pictures})[1])["photos"]
+        self.assertEqual([p["name"] for p in found], ["one.jpg"])
+        status, body, headers = self.ask("/photo/" + found[0]["id"], Range="bytes=10-19")
+        self.assertEqual((status, body, headers["Content-Range"]), (206, data[10:20], "bytes 10-19/2560"))
+
+
+@unittest.skipUnless(os.name == "nt" and os.environ.get("CI"), "Changes the desktop, so it only runs on GitHub")
+class Windows(unittest.TestCase):
+    def test_setup_file_makes_the_shortcut(self):
+        folder = tempfile.mkdtemp(suffix=" with space")
+        copy_program(folder)
+        env = dict(os.environ, ZVS_HOME=tempfile.mkdtemp())
+        with socket.socket() as s:  # nothing should be listening yet
+            self.assertNotEqual(s.connect_ex(("127.0.0.1", 8775)), 0)
+        r = subprocess.run([sys.executable, os.path.join(folder, "z_video_shelf.py"), "--setup"], env=env, capture_output=True, text=True, timeout=90)
+        self.assertIn("now on your desktop", r.stdout, r.stderr)
+        for _ in range(60):  # the windowless app it starts should answer
+            if z.already_running(8775):
+                break
+            time.sleep(0.5)
+        else:
+            self.fail("The app did not start without a console window.")
+        subprocess.run(["taskkill", "/F", "/IM", "pythonw.exe"], capture_output=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Z Video Shelf</title>
+<link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" type="image/png" href="/icon.png">
+<link rel="stylesheet" href="/style.css"></head><body>
+
+<div id="gate" hidden><form id="gateForm">
+<img src="/icon.png" alt="" width="72" height="72"><h1>Z Video Shelf</h1>
+<p id="gateText"></p>
+<label>Password<input id="gatePass" class="secret" type="text" autocomplete="off" spellcheck="false"></label>
+<label id="gateAgain">Type it again<input id="gatePass2" class="secret" type="text" autocomplete="off" spellcheck="false"></label>
+<div class="err" id="gateErr" role="alert"></div>
+<button class="btn go" id="gateGo">Open</button>
+<button class="link" type="button" id="gateSkip">Continue without a password</button>
+</form></div>
+
+<div id="app" hidden>
+<nav id="side" aria-label="Library"></nav>
+<div id="main">
+<header id="top"><button class="btn" id="sideBtn"></button><h1 id="heading"></h1><span id="count"></span><div id="viewActs"></div>
+<input id="search" type="search" placeholder="Search" aria-label="Search">
+<button class="btn" id="selBtn" aria-pressed="false">Select</button>
+<button class="btn go" id="addBtn">+ Add new</button></header>
+<section id="library"><div id="grid"></div><div id="more"></div><div id="empty" hidden></div></section>
+<section id="work" hidden><div id="stage" aria-label="Workspace"><div id="stageEmpty"><strong>Nothing playing</strong>Click any thumbnail to play it here. Open as many as you like, then drag and resize them.</div></div></section>
+<div id="selBar" hidden></div>
+</div></div>
+
+<dialog id="addDlg" aria-labelledby="addH"><form id="addForm">
+<h2 id="addH">Add videos or audio</h2>
+<textarea id="addText" rows="7" aria-label="Links" placeholder="Paste one link, or a whole list"></textarea>
+<p>Other words on the same line as a link are kept as a note.</p>
+<div class="err" id="addErr" role="alert"></div>
+<div class="row"><button type="button" class="btn left" id="fileBtn">Choose a file…</button>
+<button type="button" class="btn" data-close>Cancel</button><button class="btn go">Add</button></div>
+<input type="file" id="file" accept=".txt,.md,.csv,.html,.htm,.rtf,.json,text/*" hidden>
+</form></dialog>
+
+<dialog id="editDlg" aria-labelledby="editH"><form id="editForm">
+<h2 id="editH">Edit</h2>
+<label>Title<input id="eTitle"></label>
+<label>Description<textarea id="eDesc" rows="4"></textarea></label>
+<label>Note<input id="eNote"></label>
+<label>Tags, separated by commas<input id="eTags" list="tagList"></label><datalist id="tagList"></datalist>
+<label>Type<select id="eKind"><option value="video">Video</option><option value="audio">Audio</option></select></label>
+<label>Replace the picture<input id="eImg" type="url" placeholder="Paste an image address (optional)"></label>
+<div class="err" id="editErr" role="alert"></div>
+<div class="row"><button type="button" class="btn" data-close>Cancel</button><button class="btn go">Save</button></div>
+</form></dialog>
+
+<dialog id="askDlg" aria-labelledby="askH"><form id="askForm" method="dialog">
+<h2 id="askH"></h2><p id="askText"></p><input id="askInput" aria-labelledby="askH" autocomplete="off">
+<div class="row" id="askRow"></div></form></dialog>
+
+<dialog id="setDlg" aria-labelledby="setH"><h2 id="setH">Settings</h2><div id="setBody"></div><input type="file" id="playersFile" accept=".json" hidden>
+<div class="row"><button class="btn" data-close>Done</button></div></dialog>
+
+<dialog id="viewer" aria-label="Photo"><img id="viewImg" alt=""><div id="viewBar">
+<button class="btn" id="vPrev">Previous</button><button class="btn" id="vNext">Next</button><span id="vName"></span>
+<button class="btn" id="vWork">Open in workspace</button><button class="btn" id="vList">Add to playlist</button>
+<button class="btn" data-close>Close</button></div></dialog>
+
+<div id="menu" popover role="menu"></div>
+<div id="toast" popover="manual" role="status"><span></span><button hidden></button></div>
+<script src="/app.js"></script></body></html>

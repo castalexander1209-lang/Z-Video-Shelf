@@ -1,0 +1,1645 @@
+"""Z Video Shelf - your own shelf for videos, audio and photos.
+
+Runs only on this computer, using only what comes with Python 3.8+.
+Your list, thumbnails and downloads live in the ".z-video-shelf" folder in your
+user folder, so this program can be replaced without losing anything.
+"""
+import base64
+import glob
+import hashlib
+import hmac
+import html
+import html.parser
+import io
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import webbrowser
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+WINDOWS = os.name == "nt"
+HERE = os.path.dirname(os.path.abspath(__file__))
+UI = os.path.join(HERE, "ui")
+BASE = os.environ.get("ZVS_HOME") or os.path.join(os.path.expanduser("~"), ".z-video-shelf")
+THUMBS = os.path.join(BASE, "thumbs")
+PHOTO_THUMBS = os.path.join(BASE, "photo-thumbs")
+TOOLS = os.path.join(BASE, "tools")
+DB = os.path.join(BASE, "library.json")
+PLAYERS = os.path.join(BASE, "players.json")
+LOCK_FILE = os.path.join(BASE, "lock.json")
+PORTS = range(8775, 8785)
+UA = "Mozilla/5.0 (compatible; VideoShelf/1.0)"
+REPO = "castalexander1209-lang/Z-Video-Shelf"
+NO_WINDOW = 0x08000000 if WINDOWS else 0
+
+lock = threading.RLock()
+db = {"version": 2, "items": [], "playlists": [], "layouts": [], "folders": [],
+      "settings": {"downloadDir": os.path.join(BASE, "downloads"), "quality": 1080}}
+trash = {}
+serving = []  # filled in once start-up is done
+pool = ThreadPoolExecutor(max_workers=4)
+
+
+class Problem(Exception):
+    """An error whose message is meant for the person using the app."""
+
+
+# ---------- storage ----------
+
+ITEM = {"url": "", "site": "", "note": "", "title": "", "description": "", "author": "", "thumb": "",
+        "status": "ready", "added": 0, "kind": "video", "tags": [], "fav": False, "watched": False,
+        "file": "", "embed": None, "clipOf": "", "start": 0, "end": 0}
+
+
+def load():
+    for d in (THUMBS, PHOTO_THUMBS, TOOLS):
+        os.makedirs(d, exist_ok=True)
+    if os.path.exists(DB):
+        try:
+            with open(DB, encoding="utf-8") as f:
+                saved = json.load(f)
+            settings = dict(db["settings"], **saved.get("settings", {}))
+            db.update(saved)
+            db["settings"] = settings
+            db["items"] = [dict(ITEM, **v) for v in db["items"]]
+        except (ValueError, OSError, AttributeError, TypeError):
+            # Never overwrite a list we could not read.
+            os.replace(DB, DB + ".unreadable-" + time.strftime("%Y%m%d-%H%M%S"))
+    else:
+        for folder in old_lists():
+            try:
+                import_old(folder)
+                break
+            except (OSError, ValueError, KeyError):
+                pass
+    used = {v["thumb"] for v in db["items"]}
+    for name in os.listdir(THUMBS):
+        if name not in used:
+            os.remove(os.path.join(THUMBS, name))
+
+
+def save():
+    tmp = DB + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, DB)
+
+
+def old_lists():
+    """Places the first version (Video Shelf) may have kept its list, newest first."""
+    home = os.path.expanduser("~")
+    roots = [os.path.dirname(HERE), os.path.dirname(os.path.dirname(HERE))]
+    roots += [os.path.join(home, d) for d in ("Downloads", "Desktop", "Documents")]
+    roots += [os.path.join(home, "OneDrive", d) for d in ("Desktop", "Documents")]
+    hits = set()
+    for r in roots:
+        for pattern in ("Video Shelf", os.path.join("*", "Video Shelf")):
+            hits.update(glob.glob(os.path.join(glob.escape(r), pattern, "data", "videos.json")))
+    return [os.path.dirname(p) for p in sorted(hits, key=os.path.getmtime, reverse=True)]
+
+
+def import_old(folder):
+    """Copy a first-version list in. The old folder is left untouched."""
+    for sub in ("", "data", os.path.join("Video Shelf", "data")):
+        path = os.path.join(folder, sub)
+        if os.path.isfile(os.path.join(path, "videos.json")):
+            break
+    else:
+        raise Problem("No Video Shelf list was found in that folder.")
+    with open(os.path.join(path, "videos.json"), encoding="utf-8") as f:
+        old = json.load(f)
+    count = 0
+    with lock:
+        seen = {same_key(v["url"]) for v in db["items"]}
+        for v in old:
+            if same_key(v["url"]) in seen:
+                continue
+            v = dict(ITEM, **{k: v[k] for k in v if k in ITEM or k == "id"})
+            v["tags"], v["kind"] = [], guess_kind(v["url"])
+            src = os.path.join(path, "thumbs", os.path.basename(v["thumb"] or "-"))
+            if os.path.isfile(src):
+                shutil.copy2(src, THUMBS)
+            else:
+                v["thumb"] = ""
+            if x_id(v["url"]) and not v["thumb"]:
+                # The first version could not read X posts, so look these up again.
+                v["status"] = "pending"
+                if v["title"].strip().lower() in ("x", "twitter", "x.com") or v["title"].startswith("JavaScript is not"):
+                    v["title"] = v["description"] = ""
+            db["items"].append(v)
+            count += 1
+        save()
+        waiting = [v["id"] for v in db["items"] if v["status"] == "pending"]
+    if serving:
+        for vid in waiting:
+            pool.submit(fetch_preview, vid)
+    return count
+
+
+def find(vid, where="items"):
+    hit = next((v for v in db[where] if v["id"] == vid), None)
+    if not hit:
+        raise Problem("That is no longer in your library.")
+    return hit
+
+
+# ---------- reading links out of text ----------
+
+LINK = re.compile(
+    r"(?:https?://|(?<![\w@./-])(?:www\.|m\.youtube\.com/|youtube\.com/|youtu\.be/|"
+    r"vimeo\.com/|x\.com/|twitter\.com/|tiktok\.com/|vm\.tiktok\.com/|twitch\.tv/|dailymotion\.com/))[^\s<>\"'`]+",
+    re.I)
+
+
+def clean_link(raw):
+    url = raw
+    while url:
+        if url[-1] in ".,;:!?*|":
+            url = url[:-1]
+        elif url[-1] in ")]}" and url.count(url[-1]) > url.count({")": "(", "]": "[", "}": "{"}[url[-1]]):
+            url = url[:-1]
+        else:
+            break
+    return url
+
+
+def parse_links(text):
+    """Return [(url, note)]; the note is any other text on a link's line."""
+    out = []
+    for line in text.splitlines():
+        # Markdown links: [name](url)
+        line = re.sub(r"\[([^\]]*)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)", r"\1 \2 ", line)
+        found = [clean_link(m.group(0)) for m in LINK.finditer(line)]
+        note = ""
+        if len(found) == 1:
+            rest = line.replace(found[0], " ")
+            rest = re.sub(r"^\s*(?:[-*+\u2022>]|\d+[.)])\s+", "", rest)
+            rest = re.sub(r"\(\s*\)|\[\s*\]|<\s*>", " ", rest)
+            rest = re.sub(r"\s+", " ", rest).strip(" \t-\u2013\u2014:|,;<>()[]\"'")
+            if re.search(r"\w", rest):
+                note = rest[:500]
+        for url in found:
+            if not re.match(r"https?://", url, re.I):
+                url = "https://" + url
+            try:
+                if urllib.parse.urlsplit(url).hostname:
+                    out.append((url, note))
+            except ValueError:
+                pass
+    return out
+
+
+def host_of(url):
+    h = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return h[4:] if h.startswith("www.") else h
+
+
+def youtube_id(url):
+    p = urllib.parse.urlsplit(url)
+    host = host_of(url)
+    vid = None
+    if host == "youtu.be":
+        vid = p.path.strip("/").split("/")[0]
+    elif host in ("youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"):
+        if p.path == "/watch":
+            vid = urllib.parse.parse_qs(p.query).get("v", [None])[0]
+        else:
+            m = re.match(r"/(?:shorts|live|embed|v)/([^/]+)", p.path)
+            vid = m and m.group(1)
+    return vid if vid and re.fullmatch(r"[\w-]{11}", vid) else None
+
+
+def x_id(url):
+    """The post number of an X (Twitter) link."""
+    if host_of(url) in ("x.com", "twitter.com", "mobile.twitter.com", "mobile.x.com", "m.twitter.com"):
+        m = re.match(r"/(?:.+/)?status(?:es)?/(\d+)", urllib.parse.urlsplit(url).path)
+        return m and m.group(1)
+    return None
+
+
+def same_key(url):
+    vid = youtube_id(url)
+    if vid:
+        return "yt:" + vid
+    if x_id(url):
+        return "x:" + x_id(url)
+    p = urllib.parse.urlsplit(url)
+    return host_of(url) + p.path.rstrip("/") + ("?" + p.query if p.query else "")
+
+
+AUDIO_HOSTS = ("soundcloud.com", "open.spotify.com", "podcasts.apple.com", "bandcamp.com", "mixcloud.com",
+               "music.youtube.com", "audiomack.com")
+AUDIO_EXT = (".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac")
+VIDEO_EXT = (".mp4", ".m4v", ".webm", ".mov", ".ogv")
+
+
+def guess_kind(url):
+    host, path = host_of(url), urllib.parse.urlsplit(url).path.lower()
+    if path.endswith(AUDIO_EXT) or any(host == h or host.endswith("." + h) for h in AUDIO_HOSTS):
+        return "audio"
+    return "video"
+
+
+# ---------- fetching previews ----------
+
+def get(url, limit=4_000_000):
+    if not re.match(r"https?://", url, re.I):
+        raise ValueError("not a web address")
+    parts = urllib.parse.urlsplit(url)
+    url = urllib.parse.urlunsplit(parts._replace(
+        netloc=parts.netloc.encode("idna").decode() if not parts.netloc.isascii() else parts.netloc,
+        path=urllib.parse.quote(parts.path, safe="/%:@!$&'()*+,;=~-._"),
+        query=urllib.parse.quote(parts.query, safe="/%:@!$&'()*+,;=~-._?[]"), fragment=""))
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.read(limit), r.headers.get_content_charset() or "utf-8", r.geturl()
+
+
+def get_text(url):
+    body, charset, final = get(url)
+    try:
+        return body.decode(charset, "replace"), final
+    except LookupError:
+        return body.decode("utf-8", "replace"), final
+
+
+class PageInfo(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.meta, self.oembed, self.title, self._in_title = {}, None, "", False
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if tag == "meta":
+            key = (a.get("property") or a.get("name") or "").lower()
+            if key and a.get("content"):
+                self.meta.setdefault(key, a["content"].strip())
+        elif tag == "link" and a.get("type", "").lower() == "application/json+oembed":
+            self.oembed = self.oembed or a.get("href")
+        elif tag == "title" and not self.title:
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+    def first(self, *keys):
+        return next((self.meta[k] for k in keys if self.meta.get(k)), "")
+
+
+def oembed(url):
+    data = json.loads(get_text(url)[0])
+    return data if isinstance(data, dict) else {}
+
+
+def lookup(url):
+    """Return dict of title, description, author, image (any may be empty)."""
+    info = {"title": "", "description": "", "author": "", "image": ""}
+
+    def fill(**kw):
+        for k, v in kw.items():
+            if isinstance(v, str) and v.strip() and not info[k]:
+                info[k] = v.strip()
+
+    def from_oembed(address):
+        try:
+            d = oembed(address)
+            fill(title=d.get("title"), author=d.get("author_name"),
+                 description=d.get("description"), image=d.get("thumbnail_url"))
+        except Exception:
+            pass
+
+    host, quoted, yt = host_of(url), urllib.parse.quote(url, safe=""), youtube_id(url)
+    if yt:
+        watch = "https://www.youtube.com/watch?v=" + yt
+        from_oembed("https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(watch, safe=""))
+        if not info["title"]:
+            return info  # private, removed, or offline
+        try:
+            text, _ = get_text(watch)
+            m = re.search(r'"shortDescription":("(?:[^"\\]|\\.)*")', text)
+            if m:
+                fill(description=json.loads(m.group(1)))
+        except Exception:
+            pass
+        return info
+    if x_id(url):
+        # X gives the words and the author here, but no picture.
+        try:
+            d = oembed("https://publish.twitter.com/oembed?omit_script=1&dnt=true&url="
+                       + urllib.parse.quote("https://twitter.com/i/status/" + x_id(url), safe=""))
+            m = re.search(r"<p[^>]*>(.*?)</p>", d.get("html", ""), re.S)
+            words = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", m.group(1)))) if m else ""
+            words = re.sub(r"(?:https?://t\.co/\S+|pic\.(?:twitter|x)\.com/\S+)", "", words).strip()
+            line = re.sub(r"\s+", " ", words)
+            fill(author=d.get("author_name"), description=words if len(line) > 90 else "",
+                 title=(line[:90].rsplit(" ", 1)[0] + "…" if len(line) > 90 else line)
+                 or "Post by " + d.get("author_name", "someone on X"))
+        except Exception:
+            pass
+        return info
+    if host == "vimeo.com":
+        from_oembed("https://vimeo.com/api/oembed.json?url=" + quoted)
+    elif host.endswith("tiktok.com"):
+        from_oembed("https://www.tiktok.com/oembed?url=" + quoted)
+
+    if not (info["title"] and info["image"] and info["description"]):
+        try:
+            text, final = get_text(url)
+            page = PageInfo()
+            page.feed(text)
+            image = page.first("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src")
+            fill(title=page.first("og:title", "twitter:title"),
+                 description=page.first("og:description", "twitter:description", "description"),
+                 image=urllib.parse.urljoin(final, image) if image else "")
+            if page.oembed and not (info["title"] and info["image"]):
+                from_oembed(urllib.parse.urljoin(final, page.oembed))
+            fill(title=re.sub(r"\s+", " ", page.title))
+        except Exception:
+            pass
+    return info
+
+
+def image_type(b):
+    if b[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if b[:4] == b"GIF8":
+        return "gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
+    if b[4:12] in (b"ftypavif", b"ftypavis"):
+        return "avif"
+    return None
+
+
+def ask_downloader(url):
+    """The download tool can often find a picture and title where the page itself gives none."""
+    if not tool("yt-dlp"):
+        return {}
+    r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
+                        "--socket-timeout", "20", "--encoding", "utf-8", "-J", "--", url],
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=90, creationflags=NO_WINDOW)
+    d = json.loads(r.stdout.decode("utf-8", "replace") or "{}") or {}
+    d = (d.get("entries") or [d])[0] or {}
+    return {k: d.get(f) or "" for k, f in (("title", "title"), ("description", "description"),
+                                          ("author", "uploader"), ("image", "thumbnail"))}
+
+
+def store_thumb(body):
+    ext = image_type(body)
+    if not ext:
+        raise Problem("That is not a picture this app can use.")
+    name = "%s.%s" % (uuid.uuid4().hex, ext)
+    with open(os.path.join(THUMBS, name), "wb") as f:
+        f.write(body)
+    return name
+
+
+def fetch_preview(vid):
+    with lock:
+        v = next((v for v in db["items"] if v["id"] == vid), None)
+        if not v:
+            return
+        url = v["url"]
+    info, thumb = {}, ""
+    try:
+        path = urllib.parse.urlsplit(url).path
+        if path.lower().endswith(AUDIO_EXT + VIDEO_EXT):
+            info = {"title": urllib.parse.unquote(path.rsplit("/", 1)[-1].rsplit(".", 1)[0])}
+        else:
+            info = lookup(url)
+            if not info["image"]:
+                try:
+                    more = ask_downloader(url)
+                    info = {k: info[k] or more.get(k, "") for k in info}
+                except Exception:
+                    pass
+        if info.get("image"):
+            # Keep a local copy, because many sites' image addresses expire.
+            thumb = store_thumb(get(info["image"], 15_000_000)[0])
+    except Exception:
+        pass
+    with lock:
+        # Only fill gaps, so anything typed by hand stays.
+        for k in ("title", "description", "author"):
+            v[k] = v[k] or info.get(k, "")
+        v["thumb"] = v["thumb"] or thumb
+        v["status"] = "ready" if v["title"] or v["thumb"] else "failed"
+        save()
+
+
+# ---------- playing inside the app ----------
+
+EMBEDS = [
+    (r"(?:www\.)?vimeo\.com/(?:.*/)?(\d+)", "https://player.vimeo.com/video/%s"),
+    (r"(?:www\.)?dailymotion\.com/video/(\w+)", "https://www.dailymotion.com/embed/video/%s"),
+    (r"(?:www\.)?tiktok\.com/.*/video/(\d+)", "https://www.tiktok.com/embed/v2/%s"),
+    (r"open\.spotify\.com/(?:intl-\w+/)?((?:track|album|playlist|episode|show)/\w+)", "https://open.spotify.com/embed/%s"),
+]
+
+
+def read_players(text):
+    """Check a players file: {"players": [{"pattern": "...", "embed": "https://...%s"}]}"""
+    out = []
+    for p in json.loads(text)["players"]:
+        if re.compile(p["pattern"]).groups != 1 or not re.fullmatch(r"https://[^%]*%s[^%]*", p["embed"]):
+            raise ValueError("bad entry")
+        out.append((p["pattern"], p["embed"]))
+    return out
+
+
+def extra_players():
+    """Players added on this computer only. See docs/players.md."""
+    try:
+        with open(PLAYERS, encoding="utf-8") as f:
+            return read_players(f.read())
+    except (OSError, ValueError, KeyError, TypeError, re.error):
+        return []
+
+
+def do_players(body):
+    try:
+        found = read_players(str(body.get("text", "")))
+    except (ValueError, KeyError, TypeError, re.error):
+        raise Problem("That is not a players file this app can read.")
+    with open(PLAYERS, "w", encoding="utf-8") as f:
+        json.dump({"players": [{"pattern": p, "embed": e} for p, e in found]}, f, indent=2)
+    return {"count": len(found)}
+
+
+def known_embed(url):
+    if x_id(url):
+        return "https://platform.twitter.com/embed/Tweet.html?dnt=true&id=" + x_id(url)
+    yt = youtube_id(url)
+    if yt:
+        return "https://www.youtube.com/embed/%s?enablejsapi=1" % yt
+    if host_of(url).endswith("soundcloud.com"):
+        return "https://w.soundcloud.com/player/?visual=true&url=" + urllib.parse.quote(url, safe="")
+    bare = re.sub(r"^https?://", "", url, flags=re.I)
+    for pattern, target in EMBEDS + extra_players():
+        m = re.match(pattern, bare, re.I)
+        if m:
+            return target % m.group(1)
+    return None
+
+
+def page_embed(url):
+    """Ask the page itself for its embeddable player."""
+    text, final = get_text(url)
+    page = PageInfo()
+    page.feed(text)
+    options = [page.first("twitter:player"),
+               page.first("og:video:secure_url", "og:video:url", "og:video")]
+    if page.oembed:
+        try:
+            m = re.search(r'<iframe[^>]+src=["\']([^"\']+)', oembed(urllib.parse.urljoin(final, page.oembed)).get("html", ""))
+            options.insert(0, html.unescape(m.group(1)) if m else "")
+        except Exception:
+            pass
+    for o in options:
+        o = urllib.parse.urljoin(final, o) if o else ""
+        if o.startswith("https://") and not o.lower().endswith(".swf"):
+            return o
+    return None
+
+
+def framing_blocked(url):
+    """True only when the site plainly says its player may not be shown in other apps."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            headers = r.headers
+    except urllib.error.HTTPError as e:
+        headers = e.headers
+    except Exception:
+        return False
+    policy = " ".join(headers.get_all("Content-Security-Policy") or [])
+    m = re.search(r"frame-ancestors([^;]*)", policy, re.I)
+    if m:
+        return not {"*", "http:", "http://*"} & set(m.group(1).split())
+    return bool(headers.get("X-Frame-Options"))
+
+
+def do_player(body):
+    with lock:
+        v = find(body.get("id"))
+        url, src = v["url"], v["embed"]
+    if urllib.parse.urlsplit(url).path.lower().endswith(AUDIO_EXT + VIDEO_EXT):
+        return {"type": "media", "src": url}
+    if not src:
+        try:
+            src = known_embed(url) or page_embed(url)
+        except Exception:
+            src = None
+        if src and framing_blocked(src):
+            src = None
+        if src:
+            with lock:
+                v["embed"] = src
+                save()
+    if not src:
+        return {"type": "none"}
+    path = urllib.parse.urlsplit(src).path.lower()
+    return {"type": "media" if path.endswith(AUDIO_EXT + VIDEO_EXT) else "embed", "src": src}
+
+
+# ---------- downloads ----------
+
+YTDLP = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
+FFMPEG = "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/"
+FFMPEG_ZIP = "ffmpeg-master-latest-win64-gpl.zip"
+tools = {"busy": False, "text": "", "error": ""}
+jobs, procs = {}, {}
+downloads = ThreadPoolExecutor(max_workers=2)
+
+
+def tool(name):
+    local = os.path.join(TOOLS, name + (".exe" if WINDOWS else ""))
+    return local if os.path.isfile(local) else shutil.which(name)
+
+
+def fetch_checked(base, name, sums, label):
+    """Download one file and make sure it is exactly what its makers published."""
+    listing = get_text(base + sums)[0]
+    want = next((l.split()[0].lower() for l in listing.splitlines()
+                 if len(l.split()) == 2 and l.split()[1].lstrip("*") == name), None)
+    if not want:
+        raise Problem("Could not verify %s, so it was not installed." % label)
+    part, digest, done = os.path.join(TOOLS, name + ".part"), hashlib.sha256(), 0
+    req = urllib.request.Request(base + name, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        while True:
+            chunk = r.read(1 << 18)
+            if not chunk:
+                break
+            f.write(chunk)
+            digest.update(chunk)
+            done += len(chunk)
+            tools["text"] = "Getting %s: %d%%" % (label, done * 100 // total if total else 0)
+    if digest.hexdigest() != want:
+        os.remove(part)
+        raise Problem("The %s download did not match its published checksum, so it was not installed." % label)
+    return part
+
+
+def install_tools(update):
+    try:
+        if update or not tool("yt-dlp"):
+            os.replace(fetch_checked(YTDLP, "yt-dlp.exe", "SHA2-256SUMS", "yt-dlp"), os.path.join(TOOLS, "yt-dlp.exe"))
+        if not (tool("ffmpeg") and tool("ffprobe")):
+            part = fetch_checked(FFMPEG, FFMPEG_ZIP, "checksums.sha256", "FFmpeg")
+            tools["text"] = "Unpacking FFmpeg"
+            with zipfile.ZipFile(part) as z:
+                for n in z.namelist():
+                    base = n.rsplit("/", 1)[-1]
+                    if base in ("ffmpeg.exe", "ffprobe.exe"):
+                        with z.open(n) as a, open(os.path.join(TOOLS, base + ".part"), "wb") as b:
+                            shutil.copyfileobj(a, b)
+                        os.replace(os.path.join(TOOLS, base + ".part"), os.path.join(TOOLS, base))
+            os.remove(part)
+        with lock:
+            bare = [v for v in db["items"] if not v["thumb"] and v["kind"] == "video" and not v["clipOf"]]
+            for v in bare:
+                v["status"] = "pending"
+                pool.submit(fetch_preview, v["id"])
+    except Problem as e:
+        tools["error"] = str(e)
+    except Exception as e:
+        tools["error"] = "Could not get the download tools: %s" % e
+    finally:
+        tools.update(busy=False, text="")
+
+
+def do_tools(body):
+    if not WINDOWS:
+        raise Problem("Install yt-dlp and ffmpeg with your system's package manager.")
+    with lock:
+        if tools["busy"]:
+            return {"ok": True}
+        if jobs and any(j["state"] != "error" for j in jobs.values()):
+            raise Problem("Wait for the current downloads to finish first.")
+        tools.update(busy=True, text="Starting", error="")
+    threading.Thread(target=install_tools, args=(bool(body.get("update")),), daemon=True).start()
+    return {"ok": True}
+
+
+def tools_ready():
+    return bool(tool("yt-dlp") and tool("ffmpeg"))
+
+
+def do_download(body):
+    if not tools_ready():
+        raise Problem("The download tools are not installed yet.")
+    with lock:
+        v = find(body.get("id"))
+        if v["clipOf"]:
+            raise Problem("Clips are made from a downloaded video, not downloaded themselves.")
+        if jobs.get(v["id"], {}).get("state") in ("queued", "running"):
+            return {"ok": True}
+        jobs[v["id"]] = {"state": "queued", "pct": 0, "error": ""}
+    downloads.submit(run_download, v["id"])
+    return {"ok": True}
+
+
+def tagged_files(folder, tag):
+    try:
+        return [os.path.join(folder, n) for n in os.listdir(folder) if tag in n]
+    except OSError:
+        return []
+
+
+def run_download(vid):
+    with lock:
+        job = jobs.get(vid)
+        v = next((v for v in db["items"] if v["id"] == vid), None)
+        if not job or not v:
+            jobs.pop(vid, None)
+            return
+        job["state"] = "running"
+        url, kind = v["url"], v["kind"]
+        folder, quality = db["settings"]["downloadDir"], db["settings"]["quality"]
+    tag = "[zv-%s]" % vid[:12]
+    error, last = "", ""
+    try:
+        os.makedirs(folder, exist_ok=True)
+        cmd = [tool("yt-dlp"), "--ignore-config", "--no-playlist", "--newline", "--progress", "--no-mtime",
+               "--windows-filenames", "--socket-timeout", "30", "--encoding", "utf-8",
+               "--progress-template", "download:ZP %(progress._percent_str)s",
+               "--ffmpeg-location", os.path.dirname(tool("ffmpeg")),
+               "-P", folder, "-o", "%(title).90B " + tag + ".%(ext)s"]
+        if kind == "audio":
+            cmd += ["-f", "ba/b", "-S", "acodec:aac"]
+        else:
+            cmd += ["-f", "bv*+ba/b", "-S", "res:%d,vcodec:h264,acodec:aac,ext" % quality, "--merge-output-format", "mp4"]
+        p = subprocess.Popen(cmd + ["--", url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        procs[vid] = p
+        for raw in p.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            m = re.match(r"ZP\s+([\d.]+)%", line)
+            if m:
+                job["pct"] = int(float(m.group(1)))
+            elif line.startswith("ERROR:"):
+                last = line[6:].strip()
+        if p.wait():
+            error = last or "The download did not finish."
+    except Exception as e:
+        error = str(e)
+    procs.pop(vid, None)
+    files = tagged_files(folder, tag)
+    done = [f for f in files if not re.search(r"\.(part|ytdl|temp|jpg|webp|png)$|\.f[\w-]+\.\w+$|\.part-|\.temp\.", f)]
+    with lock:
+        gone = job.get("cancelled") or v not in db["items"]
+        if not error and done and not gone:
+            v["file"] = max(done, key=os.path.getsize)
+            jobs.pop(vid, None)
+            save()
+            return
+        if gone:
+            jobs.pop(vid, None)
+        else:
+            job.update(state="error", error=(error or "No file was saved.")[:400])
+    for f in files:
+        if f != v["file"]:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+
+# ---------- clips ----------
+# A clip is a separate file with its own card, so it does not depend on the original afterwards.
+
+def do_clip(body):
+    try:
+        start, end = round(float(body.get("start")), 2), round(float(body.get("end")), 2)
+    except (TypeError, ValueError):
+        raise Problem("Set a start and an end first.")
+    if not (0 <= start < end < 1e6) or end - start < 0.2:
+        raise Problem("The end has to come after the start.")
+    with lock:
+        src = find(body.get("id"))
+        if not (src["file"] and os.path.isfile(src["file"])):
+            raise Problem("Download this first, then make clips from it.")
+        v = dict(ITEM, id=uuid.uuid4().hex, url=src["url"], site=src["site"], author=src["author"], kind=src["kind"],
+                 title=str(body.get("title", "")).strip()[:200] or src["title"] + " (clip)", tags=list(src["tags"]),
+                 added=int(time.time()), clipOf=src["id"], start=start, end=end,
+                 thumb=src["thumb"] if src["kind"] == "audio" else "")
+        start_clip(v)
+        db["items"].insert(0, v)
+        save()
+    return {"id": v["id"]}
+
+
+def do_remake(body):
+    with lock:
+        start_clip(find(body.get("id")))
+    return {"ok": True}
+
+
+def start_clip(v):
+    if not tool("ffmpeg"):
+        raise Problem("Clips need the download tools. You can get them in Settings.")
+    if jobs.get(v["id"], {}).get("state") in ("queued", "running"):
+        return
+    jobs[v["id"]] = {"state": "queued", "pct": 0, "error": ""}
+    downloads.submit(run_clip, v["id"])
+
+
+def run_clip(vid):
+    with lock:
+        job = jobs.get(vid)
+        v = next((v for v in db["items"] if v["id"] == vid), None)
+        if not job or not v:
+            jobs.pop(vid, None)
+            return
+        job["state"] = "running"
+        src = next((s for s in db["items"] if s["id"] == v["clipOf"]), None)
+        source, folder = src["file"] if src else "", db["settings"]["downloadDir"]
+    audio, length = v["kind"] == "audio", v["end"] - v["start"]
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", v["title"])[:90].strip(" .") or "Clip"
+    out = os.path.join(folder, "%s [zv-%s].%s" % (name, vid[:12], "m4a" if audio else "mp4"))
+    error, last, thumb = "", "", ""
+    try:
+        if not source or not os.path.isfile(source):
+            raise Problem("The original video is no longer downloaded.")
+        os.makedirs(folder, exist_ok=True)
+        cmd = [tool("ffmpeg"), "-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1", "-y",
+               "-ss", str(v["start"]), "-i", source, "-t", "%.2f" % length, "-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
+        if audio:
+            cmd += ["-vn"]
+        else:
+            cmd += ["-map", "0:v:0", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast",
+                    "-crf", "18", "-pix_fmt", "yuv420p"]
+        p = subprocess.Popen(cmd + ["-sn", "-dn", "-movflags", "+faststart", out], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        procs[vid] = p
+        for raw in p.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            m = re.match(r"out_time_us=(\d+)", line)
+            if m:
+                job["pct"] = min(99, int(int(m.group(1)) / 10000 / length))
+            elif line and not re.match(r"\w+=", line):
+                last = line
+        if p.wait():
+            error = last or "The clip could not be made."
+        elif not audio and not v["thumb"]:
+            r = subprocess.run([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", out, "-frames:v", "1", "-vf",
+                                "scale='min(960,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "-"],
+                               capture_output=True, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            thumb = store_thumb(r.stdout) if image_type(r.stdout) else ""
+    except Exception as e:
+        error = str(e)
+    procs.pop(vid, None)
+    with lock:
+        cancelled = job.get("cancelled")
+        if not error and not cancelled and v in db["items"]:
+            v["file"], v["thumb"] = out, v["thumb"] or thumb
+            jobs.pop(vid, None)
+            save()
+            return
+        if cancelled or v not in db["items"]:
+            jobs.pop(vid, None)
+            if v in db["items"]:
+                db["items"].remove(v)
+                for pl in db["playlists"]:
+                    pl["refs"] = [r for r in pl["refs"] if r != "v:" + vid]
+                save()
+        else:
+            job.update(state="error", error=error[:400])
+    if os.path.exists(out) and out != v["file"]:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+
+
+def do_cancel(body):
+    vid = body.get("id")
+    with lock:
+        job = jobs.get(vid)
+        if not job:
+            return {"ok": True}
+        job["cancelled"] = True
+        p = procs.get(vid)
+        if job["state"] != "running":
+            jobs.pop(vid)
+    if p:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, creationflags=NO_WINDOW)
+        else:
+            p.kill()
+    return {"ok": True}
+
+
+def do_delete_file(body):
+    with lock:
+        v = find(body.get("id"))
+        if v["file"] and os.path.exists(v["file"]):
+            try:
+                os.remove(v["file"])
+            except OSError:
+                raise Problem("The file is in use. Close its player, then try again.")
+        v["file"] = ""
+        save()
+    return {"ok": True}
+
+
+# ---------- photos ----------
+
+PHOTO_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp")
+photos = {}
+
+
+def scan_photos():
+    found = {}
+    with lock:
+        folders = list(db["folders"])
+    for root in folders:
+        for path, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith((".", "$"))]
+            for n in names:
+                if n.lower().endswith(PHOTO_EXT) and not n.startswith("."):
+                    full = os.path.join(path, n)
+                    try:
+                        when = int(os.path.getmtime(full))
+                    except OSError:
+                        continue
+                    pid = hashlib.sha1(os.path.normcase(full).encode("utf-8", "replace")).hexdigest()[:32]
+                    found[pid] = {"id": pid, "name": n, "folder": root, "when": when, "path": full}
+    photos.clear()
+    photos.update(found)
+
+
+def photo_list():
+    made = set(os.listdir(PHOTO_THUMBS))
+    rows = sorted(list(photos.values()), key=lambda p: (-p["when"], p["name"]))
+    return [{"id": p["id"], "name": p["name"], "folder": p["folder"], "when": p["when"],
+             "small": "%s-%d.jpg" % (p["id"], p["when"]) in made} for p in rows]
+
+
+def do_scan(body):
+    scan_photos()
+    return {"photos": photo_list()}
+
+
+def do_photo_thumb(body):
+    p = photos.get(body.get("id"))
+    data = base64.b64decode(body.get("data", ""))
+    if p and image_type(data) == "jpg":
+        with open(os.path.join(PHOTO_THUMBS, "%s-%d.jpg" % (p["id"], p["when"])), "wb") as f:
+            f.write(data)
+    return {"ok": True}
+
+
+PICKER = """import sys, tkinter as tk
+from tkinter import filedialog
+r = tk.Tk(); r.withdraw(); r.attributes("-topmost", True)
+sys.stdout.buffer.write((filedialog.askdirectory(parent=r, title="Choose a folder") or "").encode("utf-8"))
+"""
+
+
+def do_pick(body):
+    """Show the normal folder window. The page asks for a typed path if it can't open."""
+    try:
+        r = subprocess.run([sys.executable, "-c", PICKER], capture_output=True, creationflags=NO_WINDOW)
+    except OSError:
+        return {"typed": True}
+    if r.returncode:
+        return {"typed": True}
+    return {"path": os.path.normpath(r.stdout.decode("utf-8")) if r.stdout else ""}
+
+
+def folder_arg(body):
+    path = os.path.expanduser(str(body.get("path", "")).strip().strip('"'))
+    if not os.path.isabs(path) or not os.path.isdir(path):
+        raise Problem("That folder could not be found.")
+    return os.path.normpath(path)
+
+
+def do_add_folder(body):
+    path = folder_arg(body)
+    with lock:
+        if path not in db["folders"]:
+            db["folders"].append(path)
+            save()
+    return do_scan({})
+
+
+def do_remove_folder(body):
+    with lock:
+        db["folders"] = [f for f in db["folders"] if f != body.get("path")]
+        save()
+    return do_scan({})
+
+
+# ---------- list, playlists, layouts, settings ----------
+
+def do_add(body):
+    links = parse_links(str(body.get("text", "")))
+    added, dupes = [], 0
+    with lock:
+        seen = {same_key(v["url"]) for v in db["items"] if not v["clipOf"]}
+        for url, note in links:
+            key = same_key(url)
+            if key in seen:
+                dupes += 1
+                continue
+            seen.add(key)
+            added.append(dict(ITEM, id=uuid.uuid4().hex, url=url, site=host_of(url), note=note, tags=[],
+                              kind=guess_kind(url), status="pending", added=int(time.time())))
+        if added:
+            db["items"][:0] = added
+            if body.get("playlist"):
+                find(body["playlist"], "playlists")["refs"] += ["v:" + v["id"] for v in added]
+            save()
+    for v in added:
+        pool.submit(fetch_preview, v["id"])
+    return {"added": len(added), "duplicates": dupes}
+
+
+def clean_tags(tags):
+    out = []
+    for t in tags:
+        t = re.sub(r"\s+", " ", str(t)).strip(" #")[:40]
+        if t and t.lower() not in [o.lower() for o in out]:
+            out.append(t)
+    return out
+
+
+def do_update(body):
+    image, thumb = str(body.get("image") or "").strip(), None
+    if image:
+        try:
+            thumb = store_thumb(get(image, 15_000_000)[0])
+        except Exception:
+            raise Problem("Couldn't get a picture from that image address.")
+    elif body.get("frame"):
+        thumb = store_thumb(base64.b64decode(body["frame"]))
+    with lock:
+        v = find(body.get("id"))
+        for k in ("title", "description", "note"):
+            if k in body:
+                v[k] = str(body[k]).strip()
+        for k in ("fav", "watched"):
+            if k in body:
+                v[k] = bool(body[k])
+        if body.get("kind") in ("video", "audio"):
+            v["kind"] = body["kind"]
+        if "tags" in body:
+            v["tags"] = clean_tags(body["tags"])
+        if thumb:
+            v["thumb"] = thumb
+        if v["status"] == "failed" and (v["title"] or v["thumb"]):
+            v["status"] = "ready"
+        save()
+    return {"ok": True}
+
+
+def do_tag(body):
+    with lock:
+        for vid in body.get("ids", []):
+            v = find(vid)
+            v["tags"] = clean_tags(v["tags"] + body.get("tags", []))
+        save()
+    return {"ok": True}
+
+
+def do_retry(body):
+    with lock:
+        v = find(body.get("id"))
+        v["status"] = "pending"
+        save()
+    pool.submit(fetch_preview, v["id"])
+    return {"ok": True}
+
+
+def do_delete(body):
+    if body.get("file"):
+        do_delete_file(body)
+    do_cancel(body)
+    with lock:
+        v = find(body.get("id"))
+        ref = "v:" + v["id"]
+        # Remember playlist places too, so Undo brings everything back.
+        places = [(p["id"], p["refs"].index(ref)) for p in db["playlists"] if ref in p["refs"]]
+        trash[v["id"]] = (db["items"].index(v), v, places)
+        db["items"].remove(v)
+        for p in db["playlists"]:
+            p["refs"] = [r for r in p["refs"] if r != ref]
+        save()
+    return {"ok": True}
+
+
+def do_restore(body):
+    with lock:
+        hit = trash.pop(body.get("id"), None)
+        if hit:
+            db["items"].insert(hit[0], hit[1])
+            for pid, at in hit[2]:
+                for p in db["playlists"]:
+                    if p["id"] == pid:
+                        p["refs"].insert(at, "v:" + hit[1]["id"])
+            save()
+    return {"ok": True}
+
+
+def named(body):
+    name = str(body.get("name", "")).strip()[:80]
+    if not name:
+        raise Problem("Give it a name first.")
+    return name
+
+
+def refs_arg(body):
+    return [r for r in body.get("refs", []) if isinstance(r, str) and re.fullmatch(r"[vp]:[0-9a-f]{32}", r)]
+
+
+def do_playlist(body):
+    """Create, rename, add to, or reorder a playlist."""
+    with lock:
+        if body.get("id"):
+            p = find(body["id"], "playlists")
+        else:
+            p = {"id": uuid.uuid4().hex, "name": named(body), "refs": []}
+            db["playlists"].append(p)
+        if "name" in body:
+            p["name"] = named(body)
+        if "refs" in body:
+            p["refs"] = list(dict.fromkeys(refs_arg(body)))
+        if "add" in body:
+            p["refs"] = list(dict.fromkeys(p["refs"] + refs_arg({"refs": body["add"]})))
+        save()
+    return {"id": p["id"]}
+
+
+def do_delete_playlist(body):
+    with lock:
+        db["playlists"].remove(find(body.get("id"), "playlists"))
+        save()
+    return {"ok": True}
+
+
+def do_layout(body):
+    name, panels = named(body), []
+    for p in body.get("panels", [])[:40]:
+        if refs_arg({"refs": [p.get("ref")]}):
+            at = float(p.get("time") or 0)
+            panels.append(dict({k: float(p[k]) for k in "xywh"}, ref=p["ref"],
+                               time=round(at, 2) if 0 <= at < 1e7 else 0, paused=bool(p.get("paused"))))
+    if not panels:
+        raise Problem("There is nothing in the workspace to save.")
+    with lock:
+        same = next((l for l in db["layouts"] if l["name"].lower() == name.lower()), None)
+        if same:
+            same["panels"] = panels
+        else:
+            db["layouts"].append({"id": uuid.uuid4().hex, "name": name, "panels": panels})
+        save()
+    return {"ok": True}
+
+
+def do_delete_layout(body):
+    with lock:
+        db["layouts"].remove(find(body.get("id"), "layouts"))
+        save()
+    return {"ok": True}
+
+
+def do_settings(body):
+    with lock:
+        if body.get("quality") in (480, 720, 1080, 2160):
+            db["settings"]["quality"] = body["quality"]
+        if body.get("path"):
+            db["settings"]["downloadDir"] = folder_arg(body)
+        save()
+    return {"ok": True}
+
+
+def do_open_downloads(body):
+    folder = db["settings"]["downloadDir"]
+    os.makedirs(folder, exist_ok=True)
+    if WINDOWS:
+        os.startfile(folder)
+    return {"ok": True}
+
+
+def do_import(body):
+    try:
+        return {"added": import_old(folder_arg(body))}
+    except (OSError, ValueError, KeyError):
+        raise Problem("That list could not be read.")
+
+
+handoffs = {}
+
+
+def do_window(body):
+    """Open another app window, passing along what its workspace should show."""
+    token = secrets.token_hex(8)
+    handoffs[token] = body.get("panels", [])[:40]
+    url = "http://127.0.0.1:%d/?w=%s" % (serving[0], token)
+    open_window(url)
+    return {"url": url}
+
+
+def do_handoff(body):
+    return {"panels": handoffs.pop(body.get("token"), [])}
+
+
+def do_state(body):
+    with lock:
+        items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]))
+                 for v in db["items"]]
+        # Copied as text while locked, so nothing changes halfway through sending it.
+        return json.loads(json.dumps({"items": items, "playlists": db["playlists"], "layouts": db["layouts"], "folders": db["folders"],
+                "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
+                "version": current_version(), "players": len(extra_players()), "hasPassword": bool(password_record().get("hash"))}))
+
+
+# ---------- updates ----------
+# The newest version is whatever VERSION says on the main branch.
+
+APP_FILES = re.compile(r"(?:VERSION|z_video_shelf\.py|Set up Z Video Shelf\.bat|README\.md|CHANGELOG\.md|LICENSE|ui/[\w.-]+|docs/[\w./-]+)")
+NEEDED = {"VERSION", "z_video_shelf.py", "ui/index.html", "ui/app.js", "ui/style.css", "ui/icon.ico", "ui/icon.png"}
+
+
+def version_key(text):
+    m = re.fullmatch(r"\s*(\d+)\.(\d+)\.(\d+)\s*", text)
+    if not m:
+        raise Problem("The version number could not be read.")
+    return tuple(map(int, m.groups()))
+
+
+def current_version():
+    try:
+        with open(os.path.join(HERE, "VERSION"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return "0.0.0"
+
+
+def do_check_update(body):
+    try:
+        latest = get_text("https://raw.githubusercontent.com/%s/main/VERSION" % REPO)[0].strip()
+    except Exception:
+        raise Problem("Couldn't reach GitHub to check for updates.")
+    return {"current": current_version(), "latest": latest, "newer": version_key(latest) > version_key(current_version())}
+
+
+def unpack_update(blob):
+    """Return {path: contents} from GitHub's zip, refusing anything incomplete or broken."""
+    files = {}
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        for n in z.namelist():
+            path = n.split("/", 1)[-1]  # GitHub puts everything in one top folder
+            if APP_FILES.fullmatch(path) and ".." not in path and not n.endswith("/"):
+                files[path] = z.read(n)
+    if not NEEDED <= set(files):
+        raise Problem("The update is incomplete, so nothing was changed.")
+    try:
+        compile(files["z_video_shelf.py"], "z_video_shelf.py", "exec")
+    except (SyntaxError, ValueError):
+        raise Problem("The update has an error in it, so nothing was changed.")
+    return files
+
+
+def write_update(files, folder):
+    """Replace the program's files, putting the old ones back if anything goes wrong."""
+    backup = os.path.join(BASE, "previous-version")
+    shutil.rmtree(backup, ignore_errors=True)
+    changed = []
+    try:
+        for path, data in files.items():
+            target, old = os.path.join(folder, *path.split("/")), os.path.join(backup, *path.split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.makedirs(os.path.dirname(old), exist_ok=True)
+            existed = os.path.exists(target)
+            if existed:
+                shutil.copy2(target, old)
+            with open(target + ".new", "wb") as f:
+                f.write(data)
+            os.replace(target + ".new", target)
+            changed.append((target, old if existed else None))
+    except OSError as e:
+        for target, old in changed:
+            shutil.copy2(old, target) if old else os.remove(target)
+        raise Problem("The update could not be saved, so the old version was put back. %s" % e)
+
+
+def do_update_app(body):
+    if os.path.exists(os.path.join(HERE, ".git")):
+        raise Problem("This copy is a Git checkout. Use “git pull” to update it.")
+    with lock:
+        if tools["busy"] or any(j["state"] in ("queued", "running") for j in jobs.values()):
+            raise Problem("Wait for downloads and clips to finish first.")
+    try:
+        blob = get("https://github.com/%s/archive/refs/heads/main.zip" % REPO, 50_000_000)[0]
+        files = unpack_update(blob)
+    except Problem:
+        raise
+    except Exception:
+        raise Problem("Couldn't get the update from GitHub. Nothing was changed.")
+    new = files["VERSION"].decode("utf-8", "replace").strip()
+    if version_key(new) <= version_key(current_version()):
+        raise Problem("You already have the newest version.")
+    write_update(files, HERE)
+    threading.Thread(target=restart, daemon=True).start()
+    return {"version": new}
+
+
+def restart():
+    time.sleep(1)  # let the reply reach the window first
+    with lock:
+        subprocess.Popen([quiet_python(), os.path.abspath(__file__), "--restarted=%d" % serving[0]], cwd=HERE,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os._exit(0)
+
+
+# ---------- password ----------
+# This locks the app. It does not encrypt the files on disk.
+
+sessions = set()
+
+
+def password_record():
+    try:
+        with open(LOCK_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def hash_password(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 400_000).hex()
+
+
+def set_password(password):
+    if password and len(password) < 4:
+        raise Problem("Use at least 4 characters.")
+    record = {"open": True}
+    if password:
+        salt = secrets.token_hex(16)
+        record = {"salt": salt, "hash": hash_password(password, salt)}
+    with open(LOCK_FILE, "w", encoding="utf-8") as f:
+        json.dump(record, f)
+
+
+def check_password(password):
+    r = password_record()
+    if r.get("hash") and not hmac.compare_digest(hash_password(password, r["salt"]), r["hash"]):
+        time.sleep(0.8)
+        raise Problem("That password isn't right.")
+
+
+def new_session():
+    token = secrets.token_urlsafe(32)
+    sessions.add(token)
+    return {"ok": True, "_cookie": token}
+
+
+def do_setup(body):
+    with lock:
+        if password_record():
+            raise Problem("A password choice was already made.")
+        set_password(str(body.get("password", "")))
+    return new_session()
+
+
+def do_login(body):
+    check_password(str(body.get("password", "")))
+    return new_session()
+
+
+def do_password(body):
+    check_password(str(body.get("old", "")))
+    set_password(str(body.get("password", "")))
+    sessions.clear()
+    return new_session()
+
+
+def do_lock(body):
+    sessions.clear()
+    return {"ok": True}
+
+
+PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
+ACTIONS = {"/api/" + k: f for k, f in {
+    "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
+    "restore": do_restore, "player": do_player, "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
+    "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick,
+    "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
+    "delete-playlist": do_delete_playlist, "layout": do_layout, "delete-layout": do_delete_layout,
+    "settings": do_settings, "open-downloads": do_open_downloads, "import": do_import, "window": do_window, "handoff": do_handoff,
+    "password": do_password, "lock": do_lock}.items()}
+
+
+# ---------- web server ----------
+
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/style.css": ("style.css", "text/css; charset=utf-8"), "/icon.png": ("icon.png", "image/png"),
+          "/favicon.ico": ("icon.ico", "image/x-icon")}
+MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm", ".mkv": "video/webm",
+               ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg",
+               ".wav": "audio/wav", ".flac": "audio/flac", ".avif": "image/avif", ".webp": "image/webp"}
+CHUNK = 4 * 1024 * 1024
+RUNNING = current_version()
+windows = {"open": 0, "since": time.time() + 600}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body=b"", ctype="application/json; charset=utf-8", cache="no-store", extra=()):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        for k, val in (("Content-Type", ctype), ("Content-Length", str(len(body))), ("Cache-Control", cache),
+                       ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
+                       ("Cross-Origin-Resource-Policy", "same-origin")) + tuple(extra):
+            self.send_header(k, val)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def local(self):
+        """Refuse requests that other websites try to send to this app."""
+        port = self.server.server_port
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host") == "127.0.0.1:%d" % port and origin in (None, "http://127.0.0.1:%d" % port)
+
+    def unlocked(self):
+        r = password_record()
+        if r.get("open"):
+            return True
+        c = SimpleCookie(self.headers.get("Cookie", "")).get("zvs")
+        return bool(c and c.value in sessions)
+
+    def do_GET(self):
+        try:
+            self.route_get()
+        except (ConnectionError, TimeoutError):
+            pass
+
+    def route_get(self):
+        if not self.local():
+            return self.reply(403, {"error": "Not allowed"})
+        path = urllib.parse.urlsplit(self.path).path
+        if path in STATIC:
+            name, ctype = STATIC[path]
+            with open(os.path.join(UI, name), "rb") as f:
+                return self.reply(200, f.read(), ctype)
+        if path == "/api/ping":
+            return self.reply(200, {"app": "z-video-shelf", "version": RUNNING})
+        if path == "/api/auth":
+            return self.reply(200, {"setup": not password_record(), "unlocked": bool(password_record()) and self.unlocked()})
+        if path == "/events":
+            return self.stay_open()
+        if not self.unlocked():
+            return self.reply(401, {"error": "Locked"})
+        m = re.fullmatch(r"/(thumbs|media|photo|photo-small)/([0-9a-f]{32})(\.\w+)?", path)
+        if m:
+            kind, key, ext = m.groups()
+            if kind == "thumbs":
+                return self.send_file(os.path.join(THUMBS, key + (ext or "")), "max-age=31536000, immutable")
+            if kind == "media":
+                with lock:
+                    v = next((v for v in db["items"] if v["id"] == key), None)
+                if v and v["file"]:
+                    return self.send_file(v["file"])
+            p = photos.get(key)
+            if p and kind == "photo":
+                return self.send_file(p["path"], "max-age=86400")
+            if p and kind == "photo-small":
+                return self.send_file(os.path.join(PHOTO_THUMBS, "%s-%d.jpg" % (key, p["when"])), "max-age=86400")
+        self.reply(404, {"error": "Not found"})
+
+    def send_file(self, path, cache="no-store"):
+        try:
+            f = open(path, "rb")
+        except OSError:
+            return self.reply(404, {"error": "Not found"})
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            ctype = MEDIA_TYPES.get(os.path.splitext(path)[1].lower()) or mimetypes.guess_type(path)[0] or "application/octet-stream"
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+            if not m or not (m.group(1) or m.group(2)):
+                self.send_response(200)
+                start, length = 0, size
+            else:
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = min(int(m.group(2) or size - 1), size - 1)
+                else:
+                    start, end = max(size - int(m.group(2)), 0), size - 1
+                if start >= size or end < start:
+                    return self.reply(416, extra=(("Content-Range", "bytes */%d" % size),))
+                # Short pieces, so many videos can play at once without using up
+                # the few connections a browser allows.
+                length = min(end - start + 1, CHUNK)
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, start + length - 1, size))
+            for k, val in (("Content-Type", ctype), ("Content-Length", str(length)), ("Accept-Ranges", "bytes"),
+                           ("Cache-Control", cache), ("X-Content-Type-Options", "nosniff"),
+                           ("Cross-Origin-Resource-Policy", "same-origin")):
+                self.send_header(k, val)
+            self.end_headers()
+            f.seek(start)
+            while length:
+                block = f.read(min(length, 1 << 18))
+                if not block:
+                    break
+                self.wfile.write(block)
+                length -= len(block)
+
+    def stay_open(self):
+        """Each app window holds this open, so the program can stop when the last one closes."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with lock:
+            windows["open"] += 1
+        try:
+            while True:
+                self.wfile.write(b":\n\n")
+                self.wfile.flush()
+                time.sleep(2)
+        except OSError:
+            pass
+        finally:
+            with lock:
+                windows["open"] -= 1
+                windows["since"] = time.time()
+
+    def do_POST(self):
+        try:
+            self.route_post()
+        except (ConnectionError, TimeoutError):
+            pass
+
+    def route_post(self):
+        if not self.local() or self.headers.get_content_type() != "application/json":
+            return self.reply(403, {"error": "Not allowed"})
+        size = int(self.headers.get("Content-Length") or 0)
+        if size > 30_000_000:
+            return self.reply(413, {"error": "That is too large."})
+        raw = self.rfile.read(size)
+        action = PUBLIC.get(self.path)
+        if not action:
+            if not self.unlocked():
+                return self.reply(401, {"error": "Locked"})
+            action = ACTIONS.get(self.path)
+        if not action:
+            return self.reply(404, {"error": "Not found"})
+        try:
+            result = action(json.loads(raw))
+        except Problem as e:
+            return self.reply(400, {"error": str(e)})
+        except Exception as e:
+            return self.reply(500, {"error": "Something went wrong: %s" % e})
+        extra = ()
+        if "_cookie" in result:
+            result = dict(result)
+            extra = (("Set-Cookie", "zvs=%s; HttpOnly; SameSite=Strict; Path=/" % result.pop("_cookie")),)
+        self.reply(200, result, extra=extra)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+    # On Windows this option would let two copies share one port.
+    allow_reuse_address = not WINDOWS
+
+
+# ---------- starting and stopping ----------
+
+def open_window(url):
+    """Open the app in its own window: no tabs, no address bar, separate from normal browsing."""
+    places = [os.environ.get(k, "") for k in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
+    for exe in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+        for place in places:
+            full = os.path.join(place, exe)
+            if place and os.path.isfile(full):
+                subprocess.Popen([full, "--app=" + url, "--user-data-dir=" + os.path.join(BASE, "window"),
+                                  "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                                  "--autoplay-policy=no-user-gesture-required", "--window-size=1360,860"])
+                return
+    webbrowser.open(url)
+
+
+def alert(text):
+    if WINDOWS:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "Z Video Shelf", 0x10)
+    else:
+        print(text)
+
+
+def already_running(port):
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open("http://127.0.0.1:%d/api/ping" % port, timeout=1) as r:
+            return json.loads(r.read()).get("app") == "z-video-shelf"
+    except Exception:
+        return False
+
+
+def quiet_python():
+    """pythonw runs without a black window."""
+    exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return exe if os.path.isfile(exe) else sys.executable
+
+
+def setup():
+    """Put a shortcut with the Z icon on the desktop, then start the app."""
+    script = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut("
+              "[IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'Z Video Shelf.lnk'));"
+              "$s.TargetPath=$env:ZVS_EXE;$s.Arguments='\"'+$env:ZVS_APP+'\"';"
+              "$s.WorkingDirectory=$env:ZVS_DIR;$s.IconLocation=$env:ZVS_ICON;$s.Save()")
+    app = os.path.abspath(__file__)
+    env = dict(os.environ, ZVS_EXE=quiet_python(), ZVS_APP=app, ZVS_DIR=HERE, ZVS_ICON=os.path.join(UI, "icon.ico"))
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env)
+    print("Could not make the desktop shortcut, but the app still works." if r.returncode
+          else "A Z Video Shelf shortcut is now on your desktop.")
+    subprocess.Popen([quiet_python(), app], cwd=HERE)
+
+
+def watch_windows():
+    while True:
+        time.sleep(2)
+        with lock:
+            busy = tools["busy"] or any(j["state"] in ("queued", "running") for j in jobs.values())
+            if windows["open"] <= 0 and time.time() - windows["since"] > 8 and not busy:
+                os._exit(0)
+
+
+def main():
+    if "--setup" in sys.argv:
+        return setup()
+    show = "--no-window" not in sys.argv
+    server = None
+    # After an update the open windows are waiting for this exact port.
+    again = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--restarted=")), None)
+    for _ in range(40 if again else 0):
+        try:
+            server, port = Server(("127.0.0.1", again), Handler), again
+            break
+        except OSError:
+            time.sleep(0.25)
+    for port in [port] if server else PORTS:
+        if server:
+            break
+        if already_running(port):
+            if show:
+                open_window("http://127.0.0.1:%d/" % port)
+            return
+        try:
+            server = Server(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            continue
+    if not server:
+        return alert("Z Video Shelf could not start: ports 8775-8784 are all in use.")
+    load()
+    serving.append(port)
+    threading.Thread(target=scan_photos, daemon=True).start()
+    for v in db["items"]:
+        if v["status"] == "pending":
+            pool.submit(fetch_preview, v["id"])
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    if show:
+        if not again:
+            open_window("http://127.0.0.1:%d/" % port)
+        watch_windows()
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        alert("Z Video Shelf could not start.\n\n%s" % e)
