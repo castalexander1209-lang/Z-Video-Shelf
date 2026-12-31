@@ -29,11 +29,15 @@ with sync_playwright() as p:
         time.sleep(hold); shot("mid"); U.mouse_event(4, 0, 0, 0, 0); time.sleep(1.5)
     def report(what): print(what, g.evaluate(V), g.evaluate("L.splice(0)"), "->", q.evaluate(V), q.evaluate("L.splice(0)"))
     print([(w["title"], w["l"], w["t"], w["w"], w["h"]) for w in T.contents()])
-    q.evaluate("go('all')"); W(500); drag(point(g, ".card .pic", 0), point(q, "#grid")); report("to a window showing All")
-    q.evaluate("go('all')"); W(500); drag(point(g, ".card .pic", 1), point(q, "#grid"), 0); report("same, dropped at once")
-    q.evaluate("go('all')"); W(500); drag(point(g, ".card .pic", 2), point(q, "#heading")); report("on its top bar")
-    for m, sel in (("pictures", "#grid > *"), ("names", "#grid > *")):
-        g.evaluate("m=>setLook({mode:m})", m); W(700); drag(point(g, sel, 3 if m == "pictures" else 4), point(q, "#stage")); report(m)
-    g.evaluate("setLook({mode:'details'})"); W(600); g.evaluate("setSelecting(true);tapped('v:'+'6'.padStart(32,'0'),()=>{})();tapped('v:'+'7'.padStart(32,'0'),()=>{})()"); W(400); drag(point(g, ".card .pic", 5), point(q, "#stage")); report("two selected"); g.evaluate("setSelecting(false)")
-    g.evaluate("setWide(false)"); W(600); drag(point(g, ".card .pic", 0), point(g, "#side .nav")); report("same window, onto Workspace")
+    g.evaluate("setWide(false)"); W(600)
+    for hold in (0, .5, .6, .7, 1, 2):
+        g.evaluate("[...panels].forEach(closePanel);go('all')"); W(700); drag(point(g, ".card .pic", 0), point(g, "#side .nav"), hold); report("onto Workspace, held %s" % hold)
+    def via(a, b, d, wait):
+        U.SetCursorPos(*a); time.sleep(.3); U.mouse_event(2, 0, 0, 0, 0); time.sleep(.3)
+        for x, y in ((a, b), (b, d)):
+            for k in range(1, 31): U.SetCursorPos(int(x[0] + (y[0] - x[0]) * k / 30), int(x[1] + (y[1] - x[1]) * k / 30)); U.mouse_event(1, 0, 0, 0, 0); time.sleep(.03)
+            time.sleep(wait)
+        shot("via"); U.mouse_event(4, 0, 0, 0, 0); time.sleep(1.5)
+    for n in range(2):
+        g.evaluate("go('all')"); W(700); a, v = point(g, ".card .pic", n), point(g, "#side .nav"); via(a, v, (v[0] + 250, v[1] + 350), 1); report("hold, then choose a spot")
 os._exit(0)
