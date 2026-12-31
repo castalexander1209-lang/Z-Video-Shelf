@@ -5,6 +5,7 @@
 - Play all and clicking a video go by what the video is really doing, and a video that gets stuck is loaded again where it was. Players the buttons can't reach say so, with a button to switch them
 - Many videos at once start and resume much faster, because they no longer wait in line for the same connections
 - Space plays or pauses the video under the mouse, or all of them when the mouse isn't on one
+- A Videos section in the side menu
 - Mute all / Unmute all, which keeps each video's own volume
 - A slider that rewinds or forwards every video by the same amount
 - Saved workspaces remember volume, mute, speed and repeat

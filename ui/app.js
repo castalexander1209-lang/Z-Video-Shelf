@@ -173,7 +173,7 @@ function thing(ref) {
 }
 const photoThing = p => ({ ref: 'p:' + p.id, p, title: p.name, pic: smallPhoto(p), img: '/photo/' + p.id + '?' + p.when });
 const smallPhoto = p => (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when;
-const VIEWS = [['all', 'All', () => true], ['fav', 'Favorites', v => v.fav], ['new', 'Not watched', v => !v.watched && !v.clipOf && v.kind !== 'photo'],
+const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['fav', 'Favorites', v => v.fav], ['new', 'Not watched', v => !v.watched && !v.clipOf && v.kind !== 'photo'],
   ['clips', 'Clips', v => v.clipOf], ['audio', 'Audio', v => v.kind === 'audio'], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf && !v.linked]];
 const playlist = () => view.startsWith('pl:') && S.playlists.find(p => p.id === view.slice(3));
 
