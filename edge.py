@@ -10,7 +10,8 @@ from playwright.sync_api import sync_playwright
 import re
 def look(tag, c, W):
     n = c.new_page(); n.goto("edge://gpu"); W(6000); t = n.evaluate("(()=>{const o=[];const f=r=>{o.push(r.innerText||r.textContent);r.querySelectorAll&&r.querySelectorAll('*').forEach(e=>e.shadowRoot&&f(e.shadowRoot))};f(document.body);return o.join('\\n')})()"); n.close()
-    print(tag, "overlay/vp lines:", sorted(set(l.strip()[:200] for l in t.splitlines() if re.search("video_overlays|vp_auto|vp_super|Direct composition|Command Line", l, re.I)))[:12])
+    for w in ("disable_direct_composition_video", "disable_vp_auto_hdr", "disable_vp_super", "orkarounds", "Command Line"):
+        print(tag, w, [t[max(0, m.start() - 60):m.end() + (900 if w == "Command Line" else 260)].replace("\n", " ") for m in re.finditer(w, t)][:3])
 from PIL import ImageGrab
 with sync_playwright() as p:
     b = p.chromium.connect_over_cdp("http://127.0.0.1:9222"); c = b.contexts[0]; g = c.pages[0]; W = g.wait_for_timeout; W(1500)
