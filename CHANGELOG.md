@@ -1,5 +1,9 @@
 # What changed
 
+## 1.2.1
+
+- Clearer message when the app can't find a site's player
+
 ## 1.2.0
 
 - Add videos, audio and photos from your computer, by choosing them or dropping them on the app

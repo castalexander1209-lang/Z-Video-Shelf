@@ -609,7 +609,7 @@ async function show(p) {
   let r; try { r = await api('player', { id: t.v.id }) } catch (e) { r = { type: 'none' } }
   if (p.dead || turn !== p.turn) return;
   if (r.type === 'media') return local(r.src);
-  if (r.type === 'none') return message(p, t, 'This site doesn’t offer a player for other apps.');
+  if (r.type === 'none') return message(p, t, 'The app couldn’t find a player for this link. Downloading it may still work.');
   const src = new URL(r.src), f = el('iframe'), shield = el('div', 'shield'); f.title = t.title; shield.title = 'Drag to move. Click to use the player.';
   // No pop-ups, and no taking over the app window.
   f.sandbox = 'allow-scripts allow-same-origin allow-forms allow-presentation';
