@@ -1,5 +1,10 @@
 # What changed
 
+## 1.0.1
+
+- The taskbar shows the Z icon instead of the browser's
+- Pinning the app to the taskbar opens Z Video Shelf
+
 ## 1.0.0
 
 First public version.

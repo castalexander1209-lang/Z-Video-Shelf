@@ -1567,6 +1567,124 @@ def already_running(port):
         return False
 
 
+APP_ID = "ZVideoShelf.App"
+WINDOW_TITLE = re.compile(r"(?:Workspace \d+ - )?Z Video Shelf")
+
+
+class Taskbar:
+    """Gives our windows their own taskbar button and icon.
+
+    The windows are drawn by Edge or Chrome, so Windows would otherwise show that browser's icon.
+    """
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as w
+        self.c, self.w = ctypes, w
+
+        class Guid(ctypes.Structure):
+            _fields_ = [("a", w.DWORD), ("b", w.WORD), ("c", w.WORD), ("d", ctypes.c_ubyte * 8)]
+
+        class Key(ctypes.Structure):
+            _fields_ = [("group", Guid), ("number", w.DWORD)]
+
+        class Value(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ushort), ("pad", ctypes.c_ushort * 3), ("text", ctypes.c_wchar_p),
+                        ("rest", ctypes.c_void_p)]
+
+        def guid(text):
+            return Guid.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+        self.Key, self.Value = Key, Value
+        self.store_id = guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")
+        self.app_group = guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3")
+        self.user, self.shell = ctypes.WinDLL("user32"), ctypes.WinDLL("shell32")
+        ctypes.WinDLL("ole32").CoInitialize(None)
+        self.callback = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        self.user.EnumWindows.argtypes = [self.callback, w.LPARAM]
+        self.user.IsWindowVisible.argtypes = [w.HWND]
+        self.user.GetClassNameW.argtypes = self.user.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+        self.user.LoadImageW.argtypes = [w.HINSTANCE, w.LPCWSTR, w.UINT, ctypes.c_int, ctypes.c_int, w.UINT]
+        self.user.LoadImageW.restype = w.HANDLE
+        self.user.SendMessageTimeoutW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT,
+                                                  ctypes.POINTER(ctypes.c_size_t)]
+        self.shell.SHGetPropertyStoreForWindow.argtypes = [w.HWND, ctypes.c_void_p, ctypes.c_void_p]
+        self.shell.SHGetPropertyStoreFromParsingName.argtypes = [w.LPCWSTR, ctypes.c_void_p, ctypes.c_int,
+                                                                 ctypes.c_void_p, ctypes.c_void_p]
+        icon = os.path.join(UI, "icon.ico")
+        # 1 = an icon, 0x10 = from a file. The numbers in icons are Windows' names for small and big.
+        self.icons = {0: self.user.LoadImageW(None, icon, 1, 32, 32, 0x10),
+                      1: self.user.LoadImageW(None, icon, 1, 64, 64, 0x10)}
+
+    def windows(self):
+        found = []
+
+        def look(hwnd, _):
+            name, title = self.c.create_unicode_buffer(64), self.c.create_unicode_buffer(200)
+            self.user.GetClassNameW(hwnd, name, 64)
+            self.user.GetWindowTextW(hwnd, title, 200)
+            # An ordinary browser window ends its title with the browser's name, so it never matches.
+            if name.value.startswith("Chrome_WidgetWin") and WINDOW_TITLE.fullmatch(title.value) and self.user.IsWindowVisible(hwnd):
+                found.append(hwnd)
+            return True
+
+        self.user.EnumWindows(self.callback(look), 0)
+        return found
+
+    def message(self, hwnd, number, a, b=0):
+        out = self.c.c_size_t()
+        self.user.SendMessageTimeoutW(hwnd, number, a, b, 2, 500, self.c.byref(out))
+        return out.value
+
+    def write(self, store, values):
+        """Set text properties through the IPropertyStore interface, then let it go."""
+        call = lambda n, *types: self.c.WINFUNCTYPE(self.c.c_long, self.c.c_void_p, *types)(
+            self.c.cast(store, self.c.POINTER(self.c.POINTER(self.c.c_void_p)))[0][n])
+        try:
+            for number, text in values:
+                key, value = self.Key(self.app_group, number), self.Value(31, text=text)
+                if call(6, self.c.c_void_p, self.c.c_void_p)(store, self.c.byref(key), self.c.byref(value)) < 0:
+                    return False
+            return call(7)(store) >= 0
+        finally:
+            call(2)(store)
+
+    def label_window(self, hwnd):
+        store = self.c.c_void_p()
+        if self.shell.SHGetPropertyStoreForWindow(hwnd, self.c.byref(self.store_id), self.c.byref(store)) < 0:
+            return False
+        # These also make "Pin to taskbar" open this app. Windows wants the app's ID (5) set last.
+        return self.write(store, [(2, '"%s" "%s"' % (quiet_python(), os.path.abspath(__file__))),
+                                  (3, os.path.join(UI, "icon.ico") + ",0"), (4, "Z Video Shelf"), (5, APP_ID)])
+
+    def label_shortcut(self, path):
+        store = self.c.c_void_p()
+        if self.shell.SHGetPropertyStoreFromParsingName(path, None, 2, self.c.byref(self.store_id), self.c.byref(store)) < 0:
+            return False
+        return self.write(store, [(5, APP_ID)])
+
+    def watch(self):
+        labelled = set()
+        while True:
+            now = set(self.windows())
+            for hwnd in now:
+                if hwnd not in labelled and self.label_window(hwnd):
+                    labelled.add(hwnd)
+                for size, icon in self.icons.items():
+                    # The browser can put its own icon back, so keep checking.
+                    if icon and self.message(hwnd, 0x7F, size) != icon:
+                        self.message(hwnd, 0x80, size, icon)
+            labelled &= now
+            time.sleep(1)
+
+
+def brand_windows():
+    try:
+        Taskbar().watch()
+    except Exception:
+        pass  # only the icon is affected
+
+
 def quiet_python():
     """pythonw runs without a black window."""
     exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
@@ -1578,10 +1696,15 @@ def setup():
     script = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut("
               "[IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'Z Video Shelf.lnk'));"
               "$s.TargetPath=$env:ZVS_EXE;$s.Arguments='\"'+$env:ZVS_APP+'\"';"
-              "$s.WorkingDirectory=$env:ZVS_DIR;$s.IconLocation=$env:ZVS_ICON;$s.Save()")
+              "$s.WorkingDirectory=$env:ZVS_DIR;$s.IconLocation=$env:ZVS_ICON;$s.Save();$s.FullName")
     app = os.path.abspath(__file__)
     env = dict(os.environ, ZVS_EXE=quiet_python(), ZVS_APP=app, ZVS_DIR=HERE, ZVS_ICON=os.path.join(UI, "icon.ico"))
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env)
+    script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + script
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env, stdout=subprocess.PIPE)
+    try:
+        Taskbar().label_shortcut(r.stdout.decode("utf-8", "replace").strip("\ufeff\r\n "))
+    except Exception:
+        pass  # the shortcut still works
     print("Could not make the desktop shortcut, but the app still works." if r.returncode
           else "A Z Video Shelf shortcut is now on your desktop.")
     subprocess.Popen([quiet_python(), app], cwd=HERE)
@@ -1631,6 +1754,8 @@ def main():
             pool.submit(fetch_preview, v["id"])
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if show:
+        if WINDOWS:
+            threading.Thread(target=brand_windows, daemon=True).start()
         if not again:
             open_window("http://127.0.0.1:%d/" % port)
         watch_windows()

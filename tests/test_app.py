@@ -201,7 +201,30 @@ class Windows(unittest.TestCase):
             time.sleep(0.5)
         else:
             self.fail("The app did not start without a console window.")
-        subprocess.run(["taskkill", "/F", "/IM", "pythonw.exe"], capture_output=True)
+        self.addCleanup(subprocess.run, ["taskkill", "/F", "/IM", "pythonw.exe"], capture_output=True)
+        # The app's window should carry our icon and name, not the browser's.
+        taskbar = z.Taskbar()
+        for _ in range(60):
+            found = taskbar.windows()
+            if found and self.app_id(taskbar, found[0]) == z.APP_ID:
+                break
+            time.sleep(0.5)
+        else:
+            self.fail("The window was not labelled. Found: %r" % found)
+        time.sleep(3)
+        first = taskbar.message(found[0], 0x7F, 1)
+        time.sleep(3)
+        self.assertTrue(first)
+        self.assertEqual(taskbar.message(found[0], 0x7F, 1), first, "The icon keeps changing.")
+
+    def app_id(self, t, hwnd):
+        c, store = t.c, t.c.c_void_p()
+        t.shell.SHGetPropertyStoreForWindow(hwnd, c.byref(t.store_id), c.byref(store))
+        get = c.WINFUNCTYPE(c.c_long, c.c_void_p, c.c_void_p, c.c_void_p)(
+            c.cast(store, c.POINTER(c.POINTER(c.c_void_p)))[0][5])
+        key, value = t.Key(t.app_group, 5), t.Value()
+        get(store, c.byref(key), c.byref(value))
+        return value.text
 
 
 if __name__ == "__main__":
