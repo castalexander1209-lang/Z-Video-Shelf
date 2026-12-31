@@ -12,12 +12,15 @@ import hmac
 import html
 import html.parser
 import io
+import itertools
 import json
 import mimetypes
 import os
 import re
 import secrets
+import select
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -52,7 +55,7 @@ REPO = "castalexander1209-lang/Z-Video-Shelf"
 NO_WINDOW = 0x08000000 if WINDOWS else 0
 
 lock = threading.RLock()
-db = {"version": 2, "items": [], "playlists": [], "layouts": [], "folders": [],
+db = {"version": 3, "items": [], "playlists": [], "layouts": [], "folders": [],
       "settings": {"downloadDir": os.path.join(BASE, "downloads"), "quality": 1080}}
 trash = {}
 serving = []  # filled in once start-up is done
@@ -67,12 +70,14 @@ class Problem(Exception):
 
 ITEM = {"url": "", "site": "", "note": "", "title": "", "description": "", "author": "", "thumb": "",
         "status": "ready", "added": 0, "kind": "video", "tags": [], "fav": False, "watched": False,
-        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0}
+        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0, "looked": 0}
 
 
 def load():
     for d in (THUMBS, PHOTO_THUMBS, TOOLS):
         os.makedirs(d, exist_ok=True)
+    for left in glob.glob(os.path.join(glob.escape(TOOLS), "session-*")):
+        shutil.rmtree(left) if os.path.isdir(left) else os.remove(left)
     if os.path.exists(DB):
         try:
             with open(DB, encoding="utf-8") as f:
@@ -81,9 +86,22 @@ def load():
             db.update(saved)
             db["settings"] = settings
             db["items"] = [dict(ITEM, **v) for v in db["items"]]
+            if db.get("version", 0) < 3:
+                # GIFs used to be listed with videos and photos. Done once, so a type set by hand stays.
+                for v in db["items"]:
+                    if v["kind"] == "photo" and v["file"].lower().endswith(".gif") or \
+                            v["kind"] == "video" and guess_kind(v["url"]) in ("gif", "photo"):
+                        v["kind"] = "gif" if v["file"].lower().endswith(".gif") else guess_kind(v["url"])
+                        if is_image(v) and not v["file"] and not v["thumb"]:
+                            v["status"] = "pending"
+                db["version"] = 3
             for v in db["items"]:
-                if x_id(v["url"]) and v["status"] == "failed":
-                    v["status"] = "pending"  # X posts are worth another try after an update
+                if v["status"] == "failed" and (x_id(v["url"]) or reddit_post(v["url"]) or reddit_short(v["url"])):
+                    v["status"] = "pending"  # these are worth another try after an update
+                name = v["title"].strip().lower()
+                if v["url"] and not v["clipOf"] and (name in (v["site"], "www." + v["site"]) or re.match(r"reddit (?:-|\u2013)", name)):
+                    # Only the site's own name was found before.
+                    v["title"], v["status"] = "", "pending"
         except (ValueError, OSError, AttributeError, TypeError):
             # Never overwrite a list we could not read.
             os.replace(DB, DB + ".unreadable-" + time.strftime("%Y%m%d-%H%M%S"))
@@ -100,7 +118,11 @@ def load():
             os.remove(os.path.join(THUMBS, name))
 
 
+changes = [0]  # goes up with every save, so open windows know when a phone changed something
+
+
 def save():
+    changes[0] += 1
     tmp = DB + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=1)
@@ -239,12 +261,29 @@ def x_id(url):
     return None
 
 
+def reddit_post(url):
+    """The path of a Reddit post, such as r/videos/comments/abc123/a_title."""
+    if re.search(r"(?:^|\.)reddit(?:media)?\.com$", host_of(url)):
+        m = re.match(r"/((?:(?:r|user|u)/[^/]+/)?comments/\w+(?:/[^/]+)?)", urllib.parse.urlsplit(url).path)
+        return m and m.group(1)
+    return None
+
+
+def reddit_short(url):
+    """Share links and redd.it links only lead to a post; they don't say which."""
+    host, path = host_of(url), urllib.parse.urlsplit(url).path
+    return bool(re.fullmatch(r"redd\.it|v\.redd\.it", host) or
+                (re.search(r"(?:^|\.)reddit\.com$", host) and re.match(r"/(?:r|u|user)/[^/]+/s/\w+", path)))
+
+
 def same_key(url):
     vid = youtube_id(url)
     if vid:
         return "yt:" + vid
     if x_id(url):
         return "x:" + x_id(url)
+    if reddit_post(url):
+        return "reddit:" + re.search(r"comments/(\w+)", reddit_post(url)).group(1)
     p = urllib.parse.urlsplit(url)
     return host_of(url) + p.path.rstrip("/") + ("?" + p.query if p.query else "")
 
@@ -259,7 +298,16 @@ def guess_kind(url):
     host, path = host_of(url), urllib.parse.urlsplit(url).path.lower()
     if path.endswith(AUDIO_EXT) or any(host == h or host.endswith("." + h) for h in AUDIO_HOSTS):
         return "audio"
+    if path.endswith((".gif", ".gifv")) or re.search(r"gifs?\.\w+$|(?:^|\.)(?:gfycat|giphy|tenor)\.com$", host):
+        return "gif"
+    if path.endswith(PHOTO_EXT):
+        return "photo"
     return "video"
+
+
+def is_image(v):
+    """Whether it is shown as a picture. A GIF can be a real .gif, or a short silent video."""
+    return (v["file"] or urllib.parse.urlsplit(v["url"]).path).lower().endswith(PHOTO_EXT)
 
 
 # ---------- fetching previews ----------
@@ -275,6 +323,16 @@ def get(url, limit=4_000_000):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.8"})
     with urllib.request.urlopen(req, timeout=15) as r:
         return r.read(limit), r.headers.get_content_charset() or "utf-8", r.geturl()
+
+
+def leads_to(url):
+    """Where a short link ends up, even if that page then refuses to open."""
+    try:
+        return get(url, 1)[2]
+    except urllib.error.HTTPError as e:
+        return e.geturl() or url
+    except Exception:
+        return url
 
 
 def get_text(url):
@@ -375,6 +433,16 @@ def lookup(url):
         if who and who.group(1).lower() != "i":
             fill(author="@" + who.group(1), title="Post by @" + who.group(1))
         return info
+    if reddit_short(url):
+        url = leads_to(url)
+        host, quoted = host_of(url), urllib.parse.quote(url, safe="")
+    if reddit_post(url):
+        from_oembed("https://www.reddit.com/oembed?url=" + quoted)
+        # Reddit often turns apps away. The link itself still names the community and the post.
+        m = re.match(r"(?:(r|u|user)/([^/]+)/)?comments/\w+(?:/([^/]+))?", reddit_post(url))
+        words = urllib.parse.unquote(m.group(3) or "").replace("_", " ").strip()
+        fill(title=words[:1].upper() + words[1:], author="%s/%s" % ("r" if m.group(1) == "r" else "u", m.group(2)) if m.group(2) else "")
+        return info
     if host == "vimeo.com":
         from_oembed("https://vimeo.com/api/oembed.json?url=" + quoted)
     elif host.endswith("tiktok.com"):
@@ -385,6 +453,11 @@ def lookup(url):
             text, final = get_text(url)
             page = PageInfo()
             page.feed(text)
+            if page_audio(text, final):
+                info["kind"] = "audio"
+                fill(**player_labels(text))
+                who = re.match(r"/(?:u|user|users)/([^/]+)/", urllib.parse.urlsplit(url).path)
+                fill(author=urllib.parse.unquote(who.group(1)) if who else "")
             image = page.first("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src")
             fill(title=page.first("og:title", "twitter:title"),
                  description=page.first("og:description", "twitter:description", "description"),
@@ -411,13 +484,172 @@ def image_type(b):
     return None
 
 
+# ---------- signing in ----------
+# Some sites show some videos only to people who are signed in. If the person chooses to, the download tool may use
+# their own sign-in, from Firefox or from a cookies file. It is used only for the sites that ask for it.
+
+COOKIES = os.path.join(BASE, "cookies.txt")
+SIGNED_OUT = re.compile(r"NSFW|authenticat|log.?in\b|logged.?in|sign.?in\b|not authorized|protected|age.?restrict|confirm your age|"
+                        r"cookies-from-browser|private subreddit|quarantined", re.I)
+wants_signin = {"x.com", "twitter.com", "reddit.com", "redd.it"}
+
+
+def site_of(url):
+    return ".".join(host_of(url).split(".")[-2:])
+
+
+def signin_ready():
+    choice = db["settings"].get("signin")
+    return choice == "firefox" or (choice == "file" and os.path.isfile(COOKIES))
+
+
+# The sites where being signed in matters most, and the cookie that shows it.
+KNOWN_SIGNINS = {"x.com": ("X", "auth_token"), "reddit.com": ("Reddit", "reddit_session")}
+
+
+def cookie_site(url):
+    site = site_of(url)
+    return {"twitter.com": "x.com", "redd.it": "reddit.com"}.get(site, site)
+
+
+def firefox_profiles():
+    roots = [os.path.join(os.environ.get("APPDATA", "-"), "Mozilla", "Firefox", "Profiles", "*"),
+             os.path.join(os.environ.get("LOCALAPPDATA", "-"), "Packages", "Mozilla.Firefox*", "LocalCache", "Roaming", "Mozilla", "Firefox", "Profiles", "*"),
+             os.path.join(os.path.expanduser("~"), ".mozilla", "firefox", "*")]
+    found = [os.path.join(p, "cookies.sqlite") for root in roots for p in glob.glob(root)]
+    return sorted((f for f in found if os.path.isfile(f)), key=os.path.getmtime, reverse=True)
+
+
+def firefox_cookies(site):
+    """One site's cookies from Firefox, as lines of a cookies file. Nothing else is taken.
+
+    Firefox keeps the newest ones in a second file until later, so both are read. Otherwise a fresh sign-in is missed.
+    """
+    best = []
+    for source in firefox_profiles():
+        folder = os.path.join(TOOLS, "session-" + uuid.uuid4().hex)
+        os.makedirs(folder)
+        try:
+            for end in ("", "-wal"):
+                if os.path.isfile(source + end):
+                    shutil.copyfile(source + end, os.path.join(folder, "c.sqlite" + end))
+            base = sqlite3.connect(os.path.join(folder, "c.sqlite"))
+            try:
+                rows = base.execute("select host, path, isSecure, expiry, name, value, originAttributes from moz_cookies "
+                                    "where host = ? or host like ?", (site, "%." + site)).fetchall()
+            finally:
+                base.close()
+        except (OSError, sqlite3.Error):
+            continue
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        lines = []
+        for host, path, secure, expiry, name, value, group in rows:
+            if group or re.search(r"[\t\r\n]", "%s%s%s%s" % (host, path, name, value)):
+                continue  # other groups are for separate Firefox containers
+            expiry = int(expiry or 0)
+            expiry = expiry // 1000 if expiry > 10 ** 11 else expiry  # newer versions count in thousandths
+            lines.append("\t".join([host, "TRUE" if host.startswith(".") else "FALSE", path, "TRUE" if secure else "FALSE", str(expiry), name, value]))
+        login = KNOWN_SIGNINS.get(site, ("", ""))[1]
+        if login and any("\t%s\t" % login in l for l in lines):
+            return lines
+        best = best or lines
+    return best
+
+
+def signed_in(site):
+    """Whether the chosen sign-in covers one of the known sites. None when that can't be told."""
+    if site not in KNOWN_SIGNINS or not signin_ready():
+        return None
+    if db["settings"]["signin"] == "firefox":
+        lines = firefox_cookies(site)
+    else:
+        with open(COOKIES, encoding="utf-8", errors="replace") as f:
+            lines = [l.replace("#HttpOnly_", "", 1) for l in f if l.replace("#HttpOnly_", "", 1).split("\t")[0].lstrip(".").endswith(site)]
+    return any("\t%s\t" % KNOWN_SIGNINS[site][1] in l for l in lines)
+
+
+def do_signin_check(body):
+    return {"sites": [[name, signed_in(site)] for site, (name, _) in KNOWN_SIGNINS.items()]}
+
+
+class SignIn:
+    """Options that let the download tool use the person's sign-in for a link, if they allowed it."""
+
+    def __init__(self, url):
+        self.url, self.args, self.copy = url, [], None
+
+    def __enter__(self):
+        if not signin_ready() or site_of(self.url) not in wants_signin:
+            return self.args
+        # The tool writes to the file it is given, so it gets one of its own, which is removed afterwards.
+        copy = os.path.join(TOOLS, "session-%s.txt" % uuid.uuid4().hex)
+        if db["settings"]["signin"] == "file":
+            self.copy = copy
+            shutil.copyfile(COOKIES, copy)
+        else:
+            lines = firefox_cookies(cookie_site(self.url))
+            if not lines:
+                self.args = ["--cookies-from-browser", "firefox"]
+                return self.args
+            self.copy = copy
+            with open(copy, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# Netscape HTTP Cookie File\n" + "\n".join(lines) + "\n")
+        self.args = ["--cookies", self.copy]
+        return self.args
+
+    def __exit__(self, *_):
+        if self.copy and os.path.exists(self.copy):
+            os.remove(self.copy)
+
+
+def run_tool(url, options, timeout):
+    """Run the download tool once, and again with the person's sign-in if the site turns out to want one."""
+    while True:
+        with SignIn(url) as extra:
+            r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--encoding", "utf-8"] + extra + options + ["--", url],
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, creationflags=NO_WINDOW)
+        if r.returncode and signin_ready() and site_of(url) not in wants_signin and SIGNED_OUT.search(r.stderr.decode("utf-8", "replace")):
+            wants_signin.add(site_of(url))
+            continue
+        return r
+
+
+def do_signin(body):
+    choice = body.get("choice")
+    if choice == "file":
+        text = str(body.get("text", ""))
+        if not re.search(r"^[^#\n][^\t\n]*\t(?:TRUE|FALSE)\t[^\t\n]*\t(?:TRUE|FALSE)\t\d+\t", text, re.M):
+            raise Problem("That isn't a cookies file. It has to be in the Netscape cookies.txt format.")
+        with open(COOKIES, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.replace("\r\n", "\n"))
+    elif choice in ("firefox", "off"):
+        if choice == "firefox" and WINDOWS and not (glob.glob(os.path.join(os.environ.get("APPDATA", ""), "Mozilla", "Firefox", "Profiles", "*")) or
+                glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "Mozilla.Firefox*"))):
+            raise Problem("Firefox wasn't found on this computer. Install it, sign in to the site there, then try again.")
+        if os.path.exists(COOKIES):
+            os.remove(COOKIES)
+    else:
+        raise Problem("Choose how to sign in.")
+    with lock:
+        db["settings"]["signin"] = choice
+        found_streams.clear()
+        again = [v["id"] for v in db["items"] if choice != "off" and not v["thumb"] and v["url"] and site_of(v["url"]) in wants_signin]
+        for v in db["items"]:
+            v["looked"] = 0
+            if v["id"] in again:
+                v["status"] = "pending"
+        save()
+    for vid in again:
+        pool.submit(fetch_preview, vid)
+    return {"ok": True}
+
+
 def ask_downloader(url):
     """The download tool can often find a picture and title where the page itself gives none."""
     if not tool("yt-dlp"):
         return {}
-    r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
-                        "--socket-timeout", "20", "--encoding", "utf-8", "-J", "--", url],
-                       capture_output=True, stdin=subprocess.DEVNULL, timeout=90, creationflags=NO_WINDOW)
+    r = run_tool(url, ["--playlist-items", "1", "--socket-timeout", "20", "-J"], 90)
     d = json.loads(r.stdout.decode("utf-8", "replace") or "{}") or {}
     d = (d.get("entries") or [d])[0] or {}
     return {k: d.get(f) or "" for k, f in (("title", "title"), ("description", "description"),
@@ -445,17 +677,19 @@ def fetch_preview(vid):
         path = urllib.parse.urlsplit(url).path
         if path.lower().endswith(AUDIO_EXT + VIDEO_EXT):
             info = {"title": urllib.parse.unquote(path.rsplit("/", 1)[-1].rsplit(".", 1)[0])}
+        elif path.lower().endswith(PHOTO_EXT):
+            info = {"title": urllib.parse.unquote(path.rsplit("/", 1)[-1].rsplit(".", 1)[0]), "image": url}
         else:
             info = lookup(url)
             if not info["image"]:
                 try:
                     more = ask_downloader(url)
-                    info = {k: info[k] or more.get(k, "") for k in info}
+                    info.update({k: info[k] or more.get(k, "") for k in ("title", "description", "author", "image")})
                 except Exception:
                     pass
         if info.get("image"):
             # Keep a local copy, because many sites' image addresses expire.
-            thumb = store_thumb(get(info["image"], 15_000_000)[0])
+            thumb = store_thumb(get(info["image"], 60_000_000 if info["image"] == url else 15_000_000)[0])
     except Exception:
         pass
     with lock:
@@ -463,6 +697,8 @@ def fetch_preview(vid):
         for k in ("title", "description", "author"):
             v[k] = v[k] or info.get(k, "")
         v["thumb"] = v["thumb"] or thumb
+        if info.get("kind"):
+            v["kind"] = info["kind"]
         v["status"] = "ready" if v["title"] or v["thumb"] else "failed"
         save()
 
@@ -526,6 +762,8 @@ def known_embed(url):
     yt = youtube_id(url)
     if yt:
         return "https://www.youtube.com/embed/%s?enablejsapi=1" % yt
+    if reddit_post(url):
+        return "https://embed.reddit.com/%s/?embed=true" % reddit_post(url)
     if host_of(url).endswith("soundcloud.com"):
         return "https://w.soundcloud.com/player/?visual=true&url=" + urllib.parse.quote(url, safe="")
     if re.search(r"(?:^|\.)facebook\.com$", host_of(url)) and re.search(r"/(?:videos?|watch|reel)\b", url):
@@ -585,26 +823,35 @@ def do_stream(body):
         known = found_streams.get(key)
         if known and not body.get("fresh") and known[0] in streams and time.time() - known[1] < 1200:
             return {"type": "media", "src": "/stream/%s/0" % known[0]}
+    direct = re.fullmatch(r"https?://v\.redd\.it/(\w+)/?(?:\?.*)?", url)
+    if direct:
+        token = uuid.uuid4().hex
+        with lock:
+            streams[token] = {"urls": ["https://v.redd.it/%s/HLSPlaylist.m3u8" % direct.group(1)], "headers": {"User-Agent": UA}}
+            found_streams[key] = (token, time.time())
+        return {"type": "media", "src": "/stream/%s/0" % token}
     ok = "[protocol^=http][protocol!*=dash]"
     finding.acquire()
     try:
-        r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
-                            "--socket-timeout", "20", "--encoding", "utf-8", "-S", "res:%d,vcodec:h264,proto:https" % quality,
-                            "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J", "--", url],
-                           capture_output=True, stdin=subprocess.DEVNULL, timeout=75, creationflags=NO_WINDOW)
+        r = run_tool(leads_to(url) if reddit_short(url) and "v.redd.it" not in url else url, [
+            "--playlist-items", "1", "--socket-timeout", "20", "-S", "res:%d,vcodec:h264,proto:https" % quality,
+            "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/bv[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J"], 75)
     except subprocess.TimeoutExpired:
         raise Problem("The site took too long to answer.")
     finally:
         finding.release()
     try:
         d = json.loads(r.stdout.decode("utf-8", "replace")) or {}
-        d = (d.get("entries") or [d])[0]
+        found = d = (d.get("entries") or [d])[0]
         d = (d.get("requested_downloads") or [d])[0]
         source = d["url"]
+        if d.get("acodec") in (None, "none") and "m3u8" in str(d.get("protocol")) and d.get("manifest_url"):
+            source = d["manifest_url"]  # picture and sound are separate here, and only this list has both
     except (ValueError, KeyError, TypeError, IndexError):
         lines = [l[6:].strip() for l in r.stderr.decode("utf-8", "replace").splitlines() if l.startswith("ERROR:")]
         raise Problem(friendly_error(url, lines[-1] if lines else "No video was found on that page."))
     headers = {k: v for k, v in (d.get("http_headers") or {}).items() if k.lower() in ("user-agent", "referer", "origin", "accept-language")}
+    keep_details(body.get("id"), found)
     if d.get("cookies"):
         headers["Cookie"] = "; ".join(re.findall(r"(?:^|; )(?!(?:Domain|Path|Expires|Secure|HttpOnly|SameSite)\b)([^=;]+=[^;]*)", d["cookies"]))
     token = uuid.uuid4().hex
@@ -616,11 +863,56 @@ def do_stream(body):
     return {"type": "media", "src": "/stream/%s/0" % token}
 
 
+def keep_details(vid, found):
+    """While looking for a video, the tool also learns its picture and words. Use them where the card has none."""
+    with lock:
+        v = next((v for v in db["items"] if v["id"] == vid), None)
+        if not v:
+            return
+        if x_id(v["url"]) and v["title"].startswith("Post by @") and found.get("title"):
+            v["title"] = str(found["title"])[:200]
+        for k, f in (("title", "title"), ("description", "description"), ("author", "uploader")):
+            v[k] = v[k] or str(found.get(f) or "")
+        need = not v["thumb"] and found.get("thumbnail")
+        save()
+
+    def picture():
+        try:
+            name = store_thumb(get(found["thumbnail"], 15_000_000)[0])
+        except Exception:
+            return  # the page takes a frame from the video instead
+        with lock:
+            v["thumb"] = v["thumb"] or name
+            save()
+    if need:
+        pool.submit(picture)
+
+
+def do_looked(body):
+    """Remember that a picture was looked for, so that posts without one aren't tried on every start."""
+    with lock:
+        find(body.get("id"))["looked"] = int(time.time())
+        save()
+    return {"ok": True}
+
+
 def friendly_error(url, text):
-    if x_id(url) and re.search(r"NSFW|authenticat|log.?in|not authorized|protected", text, re.I):
-        return "X only shows this post to people who are signed in."
-    if x_id(url) and "No video" in text:
+    x, reddit = x_id(url), reddit_post(url) or reddit_short(url)
+    tried = signin_ready() and site_of(url) in wants_signin
+    if (x or reddit) and tried and (SIGNED_OUT.search(text) or "No video" in text) and signed_in(cookie_site(url)) is False:
+        name = "X" if x else "Reddit"
+        return ("You're not signed in to %s in Firefox. Sign in there, then open this again." % name if db["settings"]["signin"] == "firefox" else
+                "Your cookies file has no sign-in for %s. Choose a newer one in Settings." % name)
+    if x and "No video" in text:
+        # X answers the same for a post without a video and for one it hides from people who aren't signed in.
+        return ("No video was found in this post." if tried else
+                "X found no video for the app. That is also what it says about age-restricted posts, which need you to be signed in.")
+    if reddit and "No media" in text:
         return "There is no video in this post."
+    if SIGNED_OUT.search(text) or (reddit and re.search(r"403|IP address", text)):
+        name = "X" if x else "Reddit" if reddit else "This site"
+        return (name + " didn't accept the sign-in. Sign in there again in Firefox, or choose a new cookies file in Settings." if tried else
+                name + " only shows this to people who are signed in.")
     return text[:400]
 
 
@@ -647,6 +939,31 @@ def rewrite_playlist(text, base, stream):
             line = local(line.strip())
         out.append(line)
     return "\n".join(out) + "\n"
+
+
+def page_audio(text, base):
+    """The sound file of a page that is about one recording, or None."""
+    if re.search(r"<video\b|og:video|\bm4v\s*:", text, re.I):
+        return None
+    plain, end = html.unescape(text).replace("\\/", "/"), r"\.(?:m4a|mp3|aac|ogg|oga|opus|wav|flac)(?:\?[^\"'\s<>]*)?"
+    for pattern in (r"<(?:audio|source)\b[^>]*?\bsrc=[\"']([^\"']+%s)[\"']" % end,
+                    # Players set up by a script list their files as  m4a: "https://..."
+                    r"\b(?:m4a|mp3|oga|ogg|wav|flac|audio|file|src)[\"']?\s*:\s*[\"']((?:https?:)?//[^\"'\s]+%s)[\"']" % end,
+                    r"og:audio(?::secure_url|:url)?[\"'][^>]*?content=[\"']([^\"']+)"):
+        m = re.search(pattern, plain, re.I)
+        if m:
+            found = urllib.parse.urljoin(base, m.group(1))
+            return found if re.match(r"https?://", found) else None
+    return None
+
+
+def player_labels(text):
+    """Title and description as jPlayer, a common audio player, labels them on the page."""
+    def inside(name):
+        m = re.search(r"""<(\w+)[^>]*(?:class=["'][^"']*\bjp-%s\b|aria-label=["']%s["'])[^>]*>(.*?)</\1>""" % (name, name), text, re.S | re.I)
+        words = re.sub(r"<br\s*/?>|</p>", "\n", m.group(2), flags=re.I) if m else ""
+        return html.unescape(re.sub(r"<[^>]+>", "", words)).strip()
+    return {"title": re.sub(r"\s+", " ", inside("title")), "description": inside("description")}
 
 
 def framing_blocked(url):
@@ -676,8 +993,8 @@ def do_player(body):
         return {"type": "media", "src": url}
     if not src:
         try:
-            src = known_embed(url)
-            if not src:
+            src = known_embed(leads_to(url) if reddit_short(url) else url)
+            if not src and not reddit_short(url):
                 src = page_embed(url)
                 if src and framing_blocked(src):
                     src = None
@@ -687,6 +1004,20 @@ def do_player(body):
             with lock:
                 v["embed"] = src
                 save()
+    if not src and not reddit_short(url):
+        try:
+            text, final = get_text(url)
+            sound = page_audio(text, final)
+        except Exception:
+            sound = None
+        if sound:
+            token = uuid.uuid4().hex
+            with lock:
+                streams[token] = {"urls": [sound], "headers": {"User-Agent": UA, "Referer": final}}
+                if v["kind"] != "audio":
+                    v["kind"] = "audio"
+                    save()
+            return {"type": "media", "kind": "audio", "src": "/stream/%s/0" % token}
     if not src:
         return {"type": "none"}
     path = urllib.parse.urlsplit(src).path.lower()
@@ -749,7 +1080,7 @@ def install_tools(update):
                         os.replace(os.path.join(TOOLS, base + ".part"), os.path.join(TOOLS, base))
             os.remove(part)
         with lock:
-            bare = [v for v in db["items"] if not v["thumb"] and v["kind"] == "video" and v["url"] and not v["clipOf"]]
+            bare = [v for v in db["items"] if not v["thumb"] and v["kind"] in ("video", "gif") and v["url"] and not v["clipOf"]]
             for v in bare:
                 v["status"] = "pending"
                 pool.submit(fetch_preview, v["id"])
@@ -779,10 +1110,10 @@ def tools_ready():
 
 
 def do_download(body):
-    if not tools_ready():
-        raise Problem("The download tools are not installed yet.")
     with lock:
         v = find(body.get("id"))
+        if not tools_ready() and not is_image(v):
+            raise Problem("The download tools are not installed yet.")
         if not v["url"]:
             raise Problem("This came from your computer, so there is nothing to download.")
         if v["clipOf"]:
@@ -812,14 +1143,33 @@ def run_download(vid):
         url, kind = v["url"], v["kind"]
         folder, quality = db["settings"]["downloadDir"], db["settings"]["quality"]
     tag = "[zv-%s]" % vid[:12]
-    error, last = "", ""
+    error, last, raw_error = "", "", ""
+    if is_image(v):
+        # A picture is simply fetched; the video tool has nothing to do.
+        try:
+            os.makedirs(folder, exist_ok=True)
+            body = get(url, 200_000_000)[0]
+            if not image_type(body):
+                raise Problem("That link no longer leads to a picture.")
+            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", v["title"])[:90].strip(" .") or "Picture"
+            path = os.path.join(folder, "%s %s.%s" % (name, tag, image_type(body)))
+            with open(path, "wb") as f:
+                f.write(body)
+            with lock:
+                v["file"] = path
+                jobs.pop(vid, None)
+                save()
+        except Exception as e:
+            job.update(state="error", error=str(e)[:400])
+        return
+    signin = SignIn(url)
     try:
         os.makedirs(folder, exist_ok=True)
         cmd = [tool("yt-dlp"), "--ignore-config", "--no-playlist", "--newline", "--progress", "--no-mtime",
                "--windows-filenames", "--socket-timeout", "30", "--encoding", "utf-8",
                "--progress-template", "download:ZP %(progress._percent_str)s",
                "--ffmpeg-location", os.path.dirname(tool("ffmpeg")),
-               "-P", folder, "-o", "%(title).90B " + tag + ".%(ext)s"]
+               *signin.__enter__(), "-P", folder, "-o", "%(title).90B " + tag + ".%(ext)s"]
         if kind == "audio":
             cmd += ["-f", "ba/b", "-S", "acodec:aac"]
         else:
@@ -833,12 +1183,18 @@ def run_download(vid):
             if m:
                 job["pct"] = int(float(m.group(1)))
             elif line.startswith("ERROR:"):
-                last = friendly_error(url, line[6:].strip())
+                raw_error = line[6:].strip()
+                last = friendly_error(url, raw_error)
         if p.wait():
             error = last or "The download did not finish."
     except Exception as e:
         error = str(e)
+    finally:
+        signin.__exit__()
     procs.pop(vid, None)
+    if error and not job.get("cancelled") and signin_ready() and site_of(url) not in wants_signin and SIGNED_OUT.search(raw_error):
+        wants_signin.add(site_of(url))
+        return run_download(vid)
     files = tagged_files(folder, tag)
     done = [f for f in files if not re.search(r"\.(part|ytdl|temp|jpg|webp|png)$|\.f[\w-]+\.\w+$|\.part-|\.temp\.", f)]
     with lock:
@@ -1004,6 +1360,7 @@ def do_delete_file(body):
 
 PHOTO_EXT = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp")
 FILE_KINDS = dict({e: "photo" for e in PHOTO_EXT}, **{e: "audio" for e in AUDIO_EXT}, **{e: "video" for e in VIDEO_EXT + (".mkv",)})
+FILE_KINDS[".gif"] = "gif"
 photos = {}
 
 
@@ -1189,7 +1546,7 @@ def do_update(body):
         for k in ("fav", "watched"):
             if k in body:
                 v[k] = bool(body[k])
-        if body.get("kind") in ("video", "audio"):
+        if body.get("kind") in ("video", "audio", "gif", "photo"):
             v["kind"] = body["kind"]
         if "tags" in body:
             v["tags"] = clean_tags(body["tags"])
@@ -1336,6 +1693,10 @@ def do_settings(body):
     with lock:
         if body.get("quality") in (480, 720, 1080, 2160):
             db["settings"]["quality"] = body["quality"]
+        if isinstance(body.get("showAll"), bool):
+            db["settings"]["showAll"] = body["showAll"]
+        if body.get("open") in ("workspace", "here"):
+            db["settings"]["open"] = body["open"]
         if body.get("drag") in ("picture", "outline"):
             db["settings"]["drag"] = body["drag"]
         if isinstance(body.get("dblclick"), bool):
@@ -1347,7 +1708,8 @@ def do_settings(body):
         if isinstance(body.get("view"), dict):
             view = body["view"]
             db["settings"]["view"] = {"mode": view.get("mode") if view.get("mode") in ("details", "pictures", "names") else "details",
-                                      "size": min(max(int(view.get("size") or 260), 90), 640), "hide": bool(view.get("hide"))}
+                                      "size": min(max(int(view.get("size") or 260), 90), 640), "hide": bool(view.get("hide")),
+                                      "off": [k for k in ("video", "gif", "audio", "photo") if k in (view.get("off") or [])]}
         if "theme" in body:
             t = body["theme"]
             if t is not None:
@@ -1395,12 +1757,13 @@ def do_handoff(body):
 
 def do_state(body):
     with lock:
-        items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]))
+        items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]), image=is_image(v))
                  for v in db["items"]]
         # Copied as text while locked, so nothing changes halfway through sending it.
         return json.loads(json.dumps({"items": items, "playlists": db["playlists"], "layouts": db["layouts"], "folders": db["folders"],
                 "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
-                "version": current_version(), "players": len(extra_players()), "hasPassword": bool(password_record().get("hash"))}))
+                "version": current_version(), "phone": dict(phone, on=bool(db["settings"].get("phone")), host=(db["settings"].get("phone") or {}).get("host", ""),
+                                                           installed=bool(tailscale()), startup=WINDOWS and os.path.exists(startup_shortcut())), "players": len(extra_players()), "signin": signin_ready() and db["settings"]["signin"] or "off", "hasPassword": bool(password_record().get("hash"))}))
 
 
 # ---------- updates ----------
@@ -1502,10 +1865,136 @@ def restart():
         os._exit(0)
 
 
+# ---------- phone ----------
+# The app itself only ever listens on this computer. Tailscale, a private network between the person's own devices,
+# passes a phone's requests on to it, encrypted, and says whose device they come from.
+
+PHONE_PORT = 8443
+phone = {"busy": False, "visit": "", "error": ""}
+phone_command = []
+PHONE_MAY = {"state", "add", "update", "retry", "delete", "restore", "player", "stream", "download", "cancel", "delete-file",
+             "looked", "scan", "photo-thumb", "playlist", "delete-playlist", "lock"}
+
+
+def tailscale():
+    places = [os.path.join(os.environ.get(k, "-"), "Tailscale", "tailscale.exe") for k in ("ProgramFiles", "ProgramFiles(x86)")]
+    return next((p for p in places if os.path.isfile(p)), None) or shutil.which("tailscale")
+
+
+def run_tailscale(*args, timeout=20):
+    return subprocess.run([tailscale()] + list(args), capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, creationflags=NO_WINDOW)
+
+
+def phone_identity():
+    """This computer's private address, and the account it belongs to."""
+    if not tailscale():
+        raise Problem("Tailscale isn't installed on this computer yet.")
+    try:
+        d = json.loads(run_tailscale("status", "--json").stdout.decode("utf-8", "replace"))
+        me = d["Self"]
+        name, login = me["DNSName"].rstrip("."), d["User"][str(me["UserID"])]["LoginName"]
+    except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired, OSError):
+        name = login = ""
+    if not name or not login or d.get("BackendState") != "Running":
+        raise Problem("Tailscale is installed but not signed in. Open Tailscale, sign in, then try again.")
+    return "%s:%d" % (name, PHONE_PORT), login
+
+
+def start_phone():
+    """Ask Tailscale to pass the private address on to this app. The first time, it wants approval on its website."""
+    try:
+        host, login = phone_identity()
+        p = subprocess.Popen([tailscale(), "serve", "--bg", "--https=%d" % PHONE_PORT, "http://127.0.0.1:%d" % serving[0]],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        phone_command[:] = [p]
+        said = ""
+        for raw in p.stdout:
+            said += raw.decode("utf-8", "replace")
+            m = re.search(r"https://login\.tailscale\.com/\S+", said)
+            phone["visit"] = m.group(0) if m else ""
+        if p.wait():
+            if phone["visit"]:
+                raise Problem("Tailscale is waiting for your approval. Approve it on its website, then turn this on again.")
+            raise Problem("Tailscale said: " + (said.strip()[-300:] or "it could not share the app."))
+        with lock:
+            db["settings"]["phone"] = {"host": host, "login": login}
+            save()
+        phone.update(error="", visit="")
+    except Problem as e:
+        phone["error"] = str(e)
+    except Exception as e:
+        phone["error"] = "Could not turn on phone access: %s" % e
+    finally:
+        phone["busy"] = False
+
+
+def resume_phone():
+    """After the computer starts, Tailscale may need a little longer to connect than this app."""
+    for _ in range(12):
+        phone["busy"] = True
+        start_phone()
+        if not phone["error"] or not db["settings"].get("phone"):
+            return
+        time.sleep(15)
+
+
+def do_phone(body):
+    if body.get("on"):
+        if not password_record().get("hash"):
+            raise Problem("Set a password first. Phone access needs one.")
+        if not phone["busy"]:
+            phone.update(busy=True, visit="", error="")
+            threading.Thread(target=start_phone, daemon=True).start()
+        return {"ok": True}
+    with lock:
+        db["settings"].pop("phone", None)
+        save()
+    for p in phone_command:
+        if p.poll() is None:
+            p.kill()
+    phone.update(busy=False, visit="", error="")
+    try:
+        if tailscale():
+            run_tailscale("serve", "--https=%d" % PHONE_PORT, "off")
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # requests are refused from now on in any case
+    if WINDOWS and body.get("startup") is not False:
+        start_with_windows(False)
+    return {"ok": True}
+
+
+def startup_shortcut():
+    return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Z Video Shelf.lnk")
+
+
+def start_with_windows(on):
+    if not WINDOWS:
+        return
+    if on:
+        make_shortcut(startup_shortcut(), "--background")
+    elif os.path.exists(startup_shortcut()):
+        os.remove(startup_shortcut())
+
+
+def do_startup(body):
+    start_with_windows(bool(body.get("on")))
+    return {"ok": True}
+
+
+def do_quit(body):
+    def leave():
+        time.sleep(0.6)
+        with lock:
+            os._exit(0)
+    threading.Thread(target=leave, daemon=True).start()
+    return {"ok": True}
+
+
 # ---------- password ----------
 # This locks the app. It does not encrypt the files on disk.
 
 sessions = set()
+here = set()  # the ones for windows on this computer; phones have their own
 
 
 def password_record():
@@ -1531,11 +2020,20 @@ def set_password(password):
         json.dump(record, f)
 
 
+wrong = {"count": 0, "until": 0}
+
+
 def check_password(password):
+    if time.time() < wrong["until"]:
+        raise Problem("Too many wrong tries. Wait a minute, then try again.")
     r = password_record()
     if r.get("hash") and not hmac.compare_digest(hash_password(password, r["salt"]), r["hash"]):
+        wrong["count"] += 1
+        if wrong["count"] >= 8:
+            wrong.update(count=0, until=time.time() + 60)
         time.sleep(0.8)
         raise Problem("That password isn't right.")
+    wrong["count"] = 0
 
 
 def new_session():
@@ -1559,6 +2057,8 @@ def do_login(body):
 
 def do_password(body):
     check_password(str(body.get("old", "")))
+    if not body.get("password") and db["settings"].get("phone"):
+        raise Problem("Turn off phone access first. It needs a password.")
     set_password(str(body.get("password", "")))
     sessions.clear()
     return new_session()
@@ -1569,10 +2069,24 @@ def do_lock(body):
     return {"ok": True}
 
 
-PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
+def lock_here():
+    """Ask for the password again on this computer. A phone that is watching isn't interrupted."""
+    sessions.difference_update(here)
+    here.clear()
+
+
+def do_opening(body):
+    """The app was started again while it was still running in the background."""
+    with lock:
+        if windows["open"] <= 0:
+            lock_here()
+    return {"ok": True}
+
+
+PUBLIC = {"/api/setup": do_setup, "/api/login": do_login, "/api/opening": do_opening}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "signin-check": do_signin_check, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "spread": lambda body: do_spread(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
@@ -1585,7 +2099,9 @@ ACTIONS = {"/api/" + k: f for k, f in {
 
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"), "/icon.png": ("icon.png", "image/png"),
-          "/favicon.ico": ("icon.ico", "image/x-icon")}
+          "/favicon.ico": ("icon.ico", "image/x-icon"), "/phone": ("phone.html", "text/html; charset=utf-8"),
+          "/phone.js": ("phone.js", "text/javascript; charset=utf-8"), "/phone.css": ("phone.css", "text/css; charset=utf-8"),
+          "/phone-icon.png": ("phone-icon.png", "image/png"), "/phone.webmanifest": ("phone.webmanifest", "application/manifest+json")}
 MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm", ".mkv": "video/webm",
                ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".opus": "audio/ogg",
                ".wav": "audio/wav", ".flac": "audio/flac", ".oga": "audio/ogg", ".ogv": "video/ogg", ".bmp": "image/bmp", ".avif": "image/avif", ".webp": "image/webp"}
@@ -1609,8 +2125,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def remote(self):
+        """Whether this comes from the person's own phone, through Tailscale.
+
+        Tailscale adds the account's name itself and removes any that a device tries to send. It sends none for visitors
+        from the public internet, so those are refused even if the address were ever made public.
+        """
+        p = db["settings"].get("phone")
+        if not p or self.server.server_port in media_ports or self.headers.get("Host") != p["host"]:
+            return False
+        return (hmac.compare_digest(self.headers.get("Tailscale-User-Login", "").encode("utf-8"), p["login"].encode("utf-8")) and
+                self.headers.get("Origin") in (None, "https://" + p["host"]))
+
     def local(self):
         """Refuse requests that other websites try to send to this app."""
+        if self.remote():
+            return True
         port = self.server.server_port
         origin = self.headers.get("Origin")
         home = serving[0] if serving else port
@@ -1629,7 +2159,7 @@ class Handler(BaseHTTPRequestHandler):
     def unlocked(self):
         r = password_record()
         if r.get("open"):
-            return True
+            return not self.remote()
         c = SimpleCookie(self.headers.get("Cookie", "")).get("zvs")
         return bool(c and c.value in sessions)
 
@@ -1645,6 +2175,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if self.server.server_port in media_ports and not re.match(r"/(?:media|stream|events)\b", path):
             return self.reply(404, {"error": "Not found"})
+        if path == "/" and self.remote():
+            path = "/phone"
         if path in STATIC:
             name, ctype = STATIC[path]
             with open(os.path.join(UI, name), "rb") as f:
@@ -1652,9 +2184,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             return self.reply(200, {"app": "z-video-shelf", "version": RUNNING})
         if path == "/api/auth":
-            return self.reply(200, {"ports": media_ports, "setup": not password_record(), "unlocked": bool(password_record()) and self.unlocked()})
+            return self.reply(200, {"ports": [] if self.remote() else media_ports, "setup": not password_record(), "unlocked": bool(password_record()) and self.unlocked()})
         if path == "/events":
-            return self.stay_open()
+            return self.reply(404, {"error": "Not found"}) if self.remote() else self.stay_open()
         if not self.unlocked():
             return self.reply(401, {"error": "Locked"})
         m = re.fullmatch(r"/stream/([0-9a-f]{32})/(\d+)(?:\.\w+)?", path)
@@ -1688,7 +2220,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             start = int(m.group(1))
             end = min(int(m.group(2) or start + CHUNK - 1), start + CHUNK - 1)
-            headers["Range"] = "bytes=%d-%d" % (start, end)
+            headers["Range"] = m.group(0) if self.remote() else "bytes=%d-%d" % (start, end)
         try:
             r = urllib.request.urlopen(urllib.request.Request(address, headers=headers), timeout=25)
         except urllib.error.HTTPError as e:
@@ -1740,7 +2272,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(416, extra=(("Content-Range", "bytes */%d" % size),))
                 # Short pieces, so many videos can play at once without using up
                 # the few connections a browser allows.
-                length = min(end - start + 1, CHUNK)
+                length = end - start + 1 if self.remote() else min(end - start + 1, CHUNK)
                 self.send_response(206)
                 self.send_header("Content-Range", "bytes %d-%d/%d" % (start, start + length - 1, size))
             for k, val in (("Content-Type", ctype), ("Content-Length", str(length)), ("Accept-Ranges", "bytes"),
@@ -1765,11 +2297,15 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             windows["open"] += 1
         try:
+            seen = changes[0]
             while True:
-                self.wfile.write(b":\n\n")
+                self.wfile.write(b"data: changed\n\n" if changes[0] != seen else b":\n\n")
+                seen = changes[0]
                 self.wfile.flush()
-                time.sleep(2)
-        except OSError:
+                # The window never sends anything here, so anything to read means it was closed.
+                if select.select([self.connection], [], [], 2)[0]:
+                    break
+        except (OSError, ValueError):
             pass
         finally:
             with lock:
@@ -1841,6 +2377,9 @@ class Handler(BaseHTTPRequestHandler):
         if size > 30_000_000:
             return self.reply(413, {"error": "That is too large."})
         raw = self.rfile.read(size)
+        name = self.path[5:]
+        if self.remote() and name != "login" and name not in PHONE_MAY:
+            return self.reply(403, {"error": "That can only be done on the computer."})
         action = PUBLIC.get(self.path)
         if not action:
             if not self.unlocked():
@@ -1849,7 +2388,12 @@ class Handler(BaseHTTPRequestHandler):
         if not action:
             return self.reply(404, {"error": "Not found"})
         try:
-            result = action(json.loads(raw))
+            body = json.loads(raw)
+            if self.remote() and name == "lock":
+                c = SimpleCookie(self.headers.get("Cookie", "")).get("zvs")
+                sessions.discard(c.value if c else "")
+                return self.reply(200, {"ok": True})
+            result = action(body)
         except Problem as e:
             return self.reply(400, {"error": str(e)})
         except Exception as e:
@@ -1857,7 +2401,10 @@ class Handler(BaseHTTPRequestHandler):
         extra = ()
         if "_cookie" in result:
             result = dict(result)
-            extra = (("Set-Cookie", "zvs=%s; HttpOnly; SameSite=Strict; Path=/" % result.pop("_cookie")),)
+            if not self.remote():
+                here.add(result["_cookie"])
+            extra = (("Set-Cookie", "zvs=%s; HttpOnly; SameSite=Strict; Path=/%s" % (
+                result.pop("_cookie"), "; Secure; Max-Age=43200" if self.remote() else "")),)
         self.reply(200, result, extra=extra)
 
 
@@ -1892,6 +2439,14 @@ def alert(text):
         print(text)
 
 
+def tell_opening(port):
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener.open(urllib.request.Request("http://127.0.0.1:%d/api/opening" % port, b"{}", {"Content-Type": "application/json"}), timeout=3).close()
+    except Exception:
+        pass  # an older copy is still running
+
+
 def already_running(port):
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1902,6 +2457,19 @@ def already_running(port):
 
 
 APP_ID = "ZVideoShelf.App"
+def share_monitors(points, monitors):
+    """Which monitor each window goes on: the nearest, but each its own while there are enough."""
+    if not monitors or not points:
+        return []
+
+    def far(p, m):
+        return ((p[0] - (m[0] + m[2]) / 2) ** 2 + (p[1] - (m[1] + m[3]) / 2) ** 2) ** 0.5
+
+    if len(points) > min(len(monitors), 6):
+        return [min(monitors, key=lambda m: far(p, m)) for p in points]
+    return list(min(itertools.permutations(monitors[:6], len(points)), key=lambda ms: sum(map(far, points, ms))))
+
+
 WINDOW_TITLE = re.compile(r"(?:Workspace \d+(?:, screen \d+)? - )?Z Video Shelf")
 
 
@@ -1997,6 +2565,63 @@ class Taskbar:
             if before:
                 user.SetThreadDpiAwarenessContext(c.c_void_p(before))
 
+    def monitors(self):
+        """Every monitor's place in real pixels: left, top, right, bottom."""
+        c, w, found = self.c, self.w, []
+        each = c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+
+        def look(_, __, r, ___):
+            found.append((r[0].left, r[0].top, r[0].right, r[0].bottom))
+            return True
+
+        self.user.EnumDisplayMonitors.argtypes = [w.HDC, c.c_void_p, each, w.LPARAM]
+        self.user.EnumDisplayMonitors(None, None, each(look), 0)
+        return found
+
+    def spread(self, wanted):
+        """Put windows on the monitors they belong to. wanted is a list of (title, x, y), the point being each one's middle."""
+        c, w, user = self.c, self.w, self.user
+        ids = {o["title"]: o["id"] for o in self.contents()}
+        here = [(ids[title], (x, y)) for title, x, y in wanted if title in ids]
+        user.SetThreadDpiAwarenessContext.argtypes, user.SetThreadDpiAwarenessContext.restype = [c.c_void_p], c.c_void_p
+        user.IsZoomed.argtypes = user.IsIconic.argtypes = [w.HWND]
+        user.ShowWindow.argtypes = [w.HWND, c.c_int]
+        user.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+        user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
+        before = user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+        try:
+            for (hwnd, _), (left, top, right, bottom) in zip(here, share_monitors([p for _, p in here], self.monitors())):
+                if user.IsIconic(hwnd):
+                    user.ShowWindow(hwnd, 9)  # 9 = back to its normal size
+                at = w.RECT()
+                user.GetWindowRect(hwnd, c.byref(at))
+                x, y = (at.left + at.right) // 2, (at.top + at.bottom) // 2
+                if left <= x < right and top <= y < bottom:
+                    continue
+                if user.IsZoomed(hwnd):
+                    user.ShowWindow(hwnd, 9)
+                wide, high = right - left, bottom - top
+                for _ in range(2):  # the first move can change its size, when the monitors are scaled differently
+                    user.SetWindowPos(hwnd, None, left + wide // 10, top + high // 10, wide * 8 // 10, high * 8 // 10, 0x14)
+        finally:
+            if before:
+                user.SetThreadDpiAwarenessContext(c.c_void_p(before))
+        return [hwnd for hwnd, _ in here]
+
+    def press_f24(self, hwnd, front=True):
+        """Press a key that no keyboard has in one of our windows.
+
+        A page may only go full screen after a key or a click in that window, and one click can't count for two windows.
+        """
+        w, user = self.w, self.user
+        if front:
+            user.SetForegroundWindow.argtypes = [w.HWND]
+            user.SetForegroundWindow(hwnd)
+            time.sleep(0.15)
+        user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        user.PostMessageW(hwnd, 0x100, 0x87, 0x00760001)
+        user.PostMessageW(hwnd, 0x101, 0x87, 0xC0760001 - (1 << 32))
+
     def message(self, hwnd, number, a, b=0):
         out = self.c.c_size_t()
         self.user.SendMessageTimeoutW(hwnd, number, a, b, 2, 500, self.c.byref(out))
@@ -2054,6 +2679,22 @@ def do_desktop(body):
         return {"windows": []}  # the page then falls back to the browser's own numbers
 
 
+def do_spread(body):
+    """Put each window on its monitor, then let each go full screen."""
+    if not taskbar:
+        return {"done": 0}
+    wanted = [(str(x.get("title")), float(x.get("x") or 0), float(x.get("y") or 0)) for x in body.get("windows", [])[:8]]
+    try:
+        ids = taskbar[0].spread(wanted)
+        time.sleep(0.4)
+        for hwnd in reversed(ids):
+            taskbar[0].press_f24(hwnd)
+            time.sleep(0.5)
+        return {"done": len(ids)}
+    except Exception:
+        return {"done": 0}  # the windows then ask for a click instead
+
+
 def do_close_window(body):
     """For when the browser won't let the page close its own window."""
     if taskbar:
@@ -2079,31 +2720,43 @@ def quiet_python():
     return exe if os.path.isfile(exe) else sys.executable
 
 
-def setup():
-    """Put a shortcut with the Z icon on the desktop, then start the app."""
-    script = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut("
-              "[IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'Z Video Shelf.lnk'));"
-              "$s.TargetPath=$env:ZVS_EXE;$s.Arguments='\"'+$env:ZVS_APP+'\"';"
+def make_shortcut(path, extra=""):
+    """Make a shortcut with the Z icon. Returns where it is, or None. "Desktop" finds the desktop by itself."""
+    script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;$p=$env:ZVS_LINK;"
+              "if($p -eq 'Desktop'){$p=[IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'Z Video Shelf.lnk')};"
+              "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);"
+              "$s.TargetPath=$env:ZVS_EXE;$s.Arguments='\"'+$env:ZVS_APP+'\" '+$env:ZVS_EXTRA;"
               "$s.WorkingDirectory=$env:ZVS_DIR;$s.IconLocation=$env:ZVS_ICON;$s.Save();$s.FullName")
-    app = os.path.abspath(__file__)
-    env = dict(os.environ, ZVS_EXE=quiet_python(), ZVS_APP=app, ZVS_DIR=HERE, ZVS_ICON=os.path.join(UI, "icon.ico"))
-    script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + script
-    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env, stdout=subprocess.PIPE)
+    env = dict(os.environ, ZVS_LINK=path, ZVS_EXE=quiet_python(), ZVS_APP=os.path.abspath(__file__), ZVS_EXTRA=extra,
+               ZVS_DIR=HERE, ZVS_ICON=os.path.join(UI, "icon.ico"))
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", script], env=env, stdout=subprocess.PIPE, creationflags=NO_WINDOW)
+    if r.returncode:
+        return None
+    made = r.stdout.decode("utf-8", "replace").strip("\ufeff\r\n ")
     try:
-        Taskbar().label_shortcut(r.stdout.decode("utf-8", "replace").strip("\ufeff\r\n "))
+        Taskbar().label_shortcut(made)
     except Exception:
         pass  # the shortcut still works
-    print("Could not make the desktop shortcut, but the app still works." if r.returncode
-          else "A Z Video Shelf shortcut is now on your desktop.")
-    subprocess.Popen([quiet_python(), app], cwd=HERE)
+    return made
+
+
+def setup():
+    """Put a shortcut on the desktop, then start the app."""
+    made = make_shortcut("Desktop")
+    print("A Z Video Shelf shortcut is now on your desktop." if made
+          else "Could not make the desktop shortcut, but the app still works.")
+    subprocess.Popen([quiet_python(), os.path.abspath(__file__)], cwd=HERE)
 
 
 def watch_windows():
     while True:
         time.sleep(2)
         with lock:
+            if windows["open"] <= 0 and time.time() - windows["since"] > 8:
+                lock_here()
             busy = tools["busy"] or any(j["state"] in ("queued", "running") for j in jobs.values())
-            if windows["open"] <= 0 and time.time() - windows["since"] > 8 and not busy:
+            # With phone access on, it stays ready for the phone until the person quits it in Settings.
+            if not db["settings"].get("phone") and windows["open"] <= 0 and time.time() - windows["since"] > 8 and not busy:
                 os._exit(0)
 
 
@@ -2124,7 +2777,8 @@ def main():
         if server:
             break
         if already_running(port):
-            if show:
+            if show and "--background" not in sys.argv:
+                tell_opening(port)
                 open_window("http://127.0.0.1:%d/" % port)
             return
         try:
@@ -2153,7 +2807,10 @@ def main():
     if show:
         if WINDOWS:
             threading.Thread(target=brand_windows, daemon=True).start()
-        if not again:
+        if db["settings"].get("phone") and not phone["busy"]:
+            phone["busy"] = True
+            threading.Thread(target=resume_phone, daemon=True).start()
+        if not again and "--background" not in sys.argv:
             open_window("http://127.0.0.1:%d/" % port)
         watch_windows()
     while True:

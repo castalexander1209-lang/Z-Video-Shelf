@@ -1,0 +1,2 @@
+{"name": "Z Video Shelf", "short_name": "Z Video Shelf", "start_url": "/", "display": "standalone", "background_color": "#121817", "theme_color": "#121817",
+ "icons": [{"src": "/phone-icon.png", "sizes": "180x180", "type": "image/png"}]}
