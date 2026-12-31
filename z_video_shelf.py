@@ -475,13 +475,94 @@ def image_type(b):
     return None
 
 
+# ---------- signing in ----------
+# Some sites show some videos only to people who are signed in. If the person chooses to, the download tool may use
+# their own sign-in, from Firefox or from a cookies file. It is used only for the sites that ask for it.
+
+COOKIES = os.path.join(BASE, "cookies.txt")
+SIGNED_OUT = re.compile(r"NSFW|authenticat|log.?in\b|logged.?in|sign.?in\b|not authorized|protected|age.?restrict|confirm your age|"
+                        r"cookies-from-browser|private subreddit|quarantined", re.I)
+wants_signin = {"x.com", "twitter.com", "reddit.com", "redd.it"}
+
+
+def site_of(url):
+    return ".".join(host_of(url).split(".")[-2:])
+
+
+def signin_ready():
+    choice = db["settings"].get("signin")
+    return choice == "firefox" or (choice == "file" and os.path.isfile(COOKIES))
+
+
+class SignIn:
+    """Options that let the download tool use the person's sign-in for a link, if they allowed it."""
+
+    def __init__(self, url):
+        self.args, self.copy = [], None
+        if signin_ready() and site_of(url) in wants_signin:
+            if db["settings"]["signin"] == "firefox":
+                self.args = ["--cookies-from-browser", "firefox"]
+            else:
+                # The tool writes to the file it is given, so it gets a copy.
+                self.copy = os.path.join(TOOLS, "session-%s.txt" % uuid.uuid4().hex)
+
+    def __enter__(self):
+        if self.copy:
+            shutil.copyfile(COOKIES, self.copy)
+            self.args = ["--cookies", self.copy]
+        return self.args
+
+    def __exit__(self, *_):
+        if self.copy and os.path.exists(self.copy):
+            os.remove(self.copy)
+
+
+def run_tool(url, options, timeout):
+    """Run the download tool once, and again with the person's sign-in if the site turns out to want one."""
+    while True:
+        with SignIn(url) as extra:
+            r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--encoding", "utf-8"] + extra + options + ["--", url],
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, creationflags=NO_WINDOW)
+        if r.returncode and signin_ready() and site_of(url) not in wants_signin and SIGNED_OUT.search(r.stderr.decode("utf-8", "replace")):
+            wants_signin.add(site_of(url))
+            continue
+        return r
+
+
+def do_signin(body):
+    choice = body.get("choice")
+    if choice == "file":
+        text = str(body.get("text", ""))
+        if not re.search(r"^[^#\n][^\t\n]*\t(?:TRUE|FALSE)\t[^\t\n]*\t(?:TRUE|FALSE)\t\d+\t", text, re.M):
+            raise Problem("That isn't a cookies file. It has to be in the Netscape cookies.txt format.")
+        with open(COOKIES, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.replace("\r\n", "\n"))
+    elif choice in ("firefox", "off"):
+        if choice == "firefox" and WINDOWS and not (glob.glob(os.path.join(os.environ.get("APPDATA", ""), "Mozilla", "Firefox", "Profiles", "*")) or
+                glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "Mozilla.Firefox*"))):
+            raise Problem("Firefox wasn't found on this computer. Install it, sign in to the site there, then try again.")
+        if os.path.exists(COOKIES):
+            os.remove(COOKIES)
+    else:
+        raise Problem("Choose how to sign in.")
+    with lock:
+        db["settings"]["signin"] = choice
+        found_streams.clear()
+        again = [v["id"] for v in db["items"] if choice != "off" and not v["thumb"] and v["url"] and site_of(v["url"]) in wants_signin]
+        for v in db["items"]:
+            if v["id"] in again:
+                v["status"] = "pending"
+        save()
+    for vid in again:
+        pool.submit(fetch_preview, vid)
+    return {"ok": True}
+
+
 def ask_downloader(url):
     """The download tool can often find a picture and title where the page itself gives none."""
     if not tool("yt-dlp"):
         return {}
-    r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
-                        "--socket-timeout", "20", "--encoding", "utf-8", "-J", "--", url],
-                       capture_output=True, stdin=subprocess.DEVNULL, timeout=90, creationflags=NO_WINDOW)
+    r = run_tool(url, ["--playlist-items", "1", "--socket-timeout", "20", "-J"], 90)
     d = json.loads(r.stdout.decode("utf-8", "replace") or "{}") or {}
     d = (d.get("entries") or [d])[0] or {}
     return {k: d.get(f) or "" for k, f in (("title", "title"), ("description", "description"),
@@ -658,11 +739,9 @@ def do_stream(body):
     ok = "[protocol^=http][protocol!*=dash]"
     finding.acquire()
     try:
-        r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
-                            "--socket-timeout", "20", "--encoding", "utf-8", "-S", "res:%d,vcodec:h264,proto:https" % quality,
-                            "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/bv[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J", "--",
-                            leads_to(url) if reddit_short(url) and "v.redd.it" not in url else url],
-                           capture_output=True, stdin=subprocess.DEVNULL, timeout=75, creationflags=NO_WINDOW)
+        r = run_tool(leads_to(url) if reddit_short(url) and "v.redd.it" not in url else url, [
+            "--playlist-items", "1", "--socket-timeout", "20", "-S", "res:%d,vcodec:h264,proto:https" % quality,
+            "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/bv[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J"], 75)
     except subprocess.TimeoutExpired:
         raise Problem("The site took too long to answer.")
     finally:
@@ -690,15 +769,18 @@ def do_stream(body):
 
 
 def friendly_error(url, text):
-    if x_id(url) and re.search(r"NSFW|authenticat|log.?in|not authorized|protected", text, re.I):
-        return "X only shows this post to people who are signed in."
-    if x_id(url) and "No video" in text:
+    x, reddit = x_id(url), reddit_post(url) or reddit_short(url)
+    tried = signin_ready() and site_of(url) in wants_signin
+    if x and "No video" in text:
+        # X answers the same for a post without a video and for one it hides from people who aren't signed in.
+        return ("No video was found in this post." if tried else
+                "X found no video for the app. That is also what it says about age-restricted posts, which need you to be signed in.")
+    if reddit and "No media" in text:
         return "There is no video in this post."
-    if reddit_post(url) or reddit_short(url):
-        if "No media" in text:
-            return "There is no video in this post."
-        if re.search(r"authenticat|log.?in|Private|Quarantined|403|IP address", text, re.I):
-            return "Reddit didn't let the app read this post. It may need you to be signed in."
+    if SIGNED_OUT.search(text) or (reddit and re.search(r"403|IP address", text)):
+        name = "X" if x else "Reddit" if reddit else "This site"
+        return (name + " didn't accept the sign-in. Sign in there again in Firefox, or choose a new cookies file in Settings." if tried else
+                name + " only shows this to people who are signed in.")
     return text[:400]
 
 
@@ -929,7 +1011,7 @@ def run_download(vid):
         url, kind = v["url"], v["kind"]
         folder, quality = db["settings"]["downloadDir"], db["settings"]["quality"]
     tag = "[zv-%s]" % vid[:12]
-    error, last = "", ""
+    error, last, raw_error = "", "", ""
     if is_image(v):
         # A picture is simply fetched; the video tool has nothing to do.
         try:
@@ -948,13 +1030,14 @@ def run_download(vid):
         except Exception as e:
             job.update(state="error", error=str(e)[:400])
         return
+    signin = SignIn(url)
     try:
         os.makedirs(folder, exist_ok=True)
         cmd = [tool("yt-dlp"), "--ignore-config", "--no-playlist", "--newline", "--progress", "--no-mtime",
                "--windows-filenames", "--socket-timeout", "30", "--encoding", "utf-8",
                "--progress-template", "download:ZP %(progress._percent_str)s",
                "--ffmpeg-location", os.path.dirname(tool("ffmpeg")),
-               "-P", folder, "-o", "%(title).90B " + tag + ".%(ext)s"]
+               *signin.__enter__(), "-P", folder, "-o", "%(title).90B " + tag + ".%(ext)s"]
         if kind == "audio":
             cmd += ["-f", "ba/b", "-S", "acodec:aac"]
         else:
@@ -968,12 +1051,18 @@ def run_download(vid):
             if m:
                 job["pct"] = int(float(m.group(1)))
             elif line.startswith("ERROR:"):
-                last = friendly_error(url, line[6:].strip())
+                raw_error = line[6:].strip()
+                last = friendly_error(url, raw_error)
         if p.wait():
             error = last or "The download did not finish."
     except Exception as e:
         error = str(e)
+    finally:
+        signin.__exit__()
     procs.pop(vid, None)
+    if error and not job.get("cancelled") and signin_ready() and site_of(url) not in wants_signin and SIGNED_OUT.search(raw_error):
+        wants_signin.add(site_of(url))
+        return run_download(vid)
     files = tagged_files(folder, tag)
     done = [f for f in files if not re.search(r"\.(part|ytdl|temp|jpg|webp|png)$|\.f[\w-]+\.\w+$|\.part-|\.temp\.", f)]
     with lock:
@@ -1537,7 +1626,7 @@ def do_state(body):
         # Copied as text while locked, so nothing changes halfway through sending it.
         return json.loads(json.dumps({"items": items, "playlists": db["playlists"], "layouts": db["layouts"], "folders": db["folders"],
                 "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
-                "version": current_version(), "players": len(extra_players()), "hasPassword": bool(password_record().get("hash"))}))
+                "version": current_version(), "players": len(extra_players()), "signin": signin_ready() and db["settings"]["signin"] or "off", "hasPassword": bool(password_record().get("hash"))}))
 
 
 # ---------- updates ----------
@@ -1709,7 +1798,7 @@ def do_lock(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,

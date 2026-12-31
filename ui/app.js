@@ -745,6 +745,7 @@ async function show(p) {
     if (!p.dead && turn === p.turn) p.screen.replaceChildren(el('div', 'msg', 'Finding the video…'));
     try { r = await api('stream', { id: t.v.id, fresh: !!p.fresh }); p.fresh = false } catch (e) { why = e.message }
   }
+  p.why = why;
   if (p.dead || turn !== p.turn) return;
   if (r.kind && t.v.kind !== r.kind) { t.v.kind = r.kind; refresh().catch(() => { }) }
   if (r.type === 'media') return local(r.src);
@@ -761,11 +762,11 @@ async function show(p) {
   // Posts and music players have no fixed shape; short videos are tall.
   setRatio(p, /platform\.twitter|embed\.reddit|soundcloud|spotify|podcasts\.apple|mixcloud|instagram/.test(src.hostname) ? null : /tiktok/.test(src.hostname) || /\/shorts\//.test(t.v.url) ? 9 / 16 : 16 / 9);
   f.src = src.href; p.screen.replaceChildren(f, shield); p.el.classList.add('embed', 'live');
-  if (src.hostname === 'platform.twitter.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? X hides some posts, such as age-restricted ones, from other apps.') }, 6000);
-  if (src.hostname === 'embed.reddit.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? Reddit hides some posts from other apps.' + (why ? ' ' + why : '')) }, 6000);
+  if (src.hostname === 'platform.twitter.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? ' + (why || 'X hides some posts from people who aren’t signed in, such as age-restricted ones.')) }, 6000);
+  if (src.hostname === 'embed.reddit.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? ' + (why || 'Reddit hides some posts from people who aren’t signed in.')) }, 6000);
 }
 addEventListener('message', e => {
-  if (e.origin === 'https://platform.twitter.com' && /rendered|resize/.test(JSON.stringify(e.data))) { const p = panels.find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (p) { clearTimeout(p.timer); p.screen.querySelector('.xnote')?.remove() } return }
+  if (e.origin === 'https://platform.twitter.com' && /rendered|resize/.test(JSON.stringify(e.data))) { const p = panels.find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (p && !/signed in|sign-in/.test(p.why || '')) { clearTimeout(p.timer); p.screen.querySelector('.xnote')?.remove() } return }
   if (e.origin !== YT && e.origin !== VIMEO) return;
   const p = panels.find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (!p) return;
   let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data } catch { return }
@@ -787,11 +788,12 @@ addEventListener('message', e => {
   if (state === 1) p.ran = true; if (state === 0 && p.ran) { p.ran = false; ended(p, item(p.ref.slice(2))) }
 });
 function xNote(p, t, text) {
-  if (p.screen.querySelector('.xnote')) return; const n = el('div', 'xnote', text);
-  n.append(btn('Open the website', () => window.open(t.v.url, '_blank', 'noopener'), ''), btn('Try downloading it', () => download(t.v), ''), btn('Dismiss', () => n.remove(), '')); p.screen.append(n);
+  if (p.screen.querySelector('.xnote')) return; const n = el('div', 'xnote' + (/signed in|sign-in/.test(t.v.url && p.why || '') ? ' stay' : ''), text);
+  n.append(btn('Open the website', () => window.open(t.v.url, '_blank', 'noopener'), ''), /signed in/.test(text) && S.signin === 'off' ? btn('Use my sign-in…', signinSettings, '') : btn('Try downloading it', () => download(t.v), ''), btn('Dismiss', () => n.remove(), '')); p.screen.append(n);
 }
 function message(p, t, text) {
   const m = el('div', 'msg', text), r = el('div');
+  if (/signed in|sign-in/.test(text)) r.append(btn('Use my sign-in…', signinSettings, 'btn go'));
   if (t.v.url && !S.tools.ready) r.append(btn('Get the download tools', async () => { if (await getTools()) show(p) }, 'btn go'));
   else if (canGet(t.v)) r.append(btn('Download it', () => download(t.v), 'btn go'));
   if (t.v.url) r.append(btn('Open the website', () => window.open(t.v.url, '_blank', 'noopener'))); m.append(r); p.screen.replaceChildren(m);
@@ -1092,10 +1094,22 @@ function openSettings() {
     line('Double-click a video to fill the workspace', choice('dblclick', [['on', 'On'], ['off', 'Off']], S.settings.dblclick === false ? 'off' : 'on', v => v === 'on')),
     line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),
     el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),
+    signinPart(),
     el('h3', '', 'Site players'), line(S.players ? S.players + ' extra site players added' : 'Add players for more sites from a file', btn('Choose a file…', () => $('playersFile').click())),
     el('h3', '', 'Updates'), line('Version ' + S.version, btn('Check for updates', async () => { if (await checkUpdate(true)) { $('setDlg').close(); installUpdate() } })),
     el('h3', '', 'First version'), line('Bring in a list from the old Video Shelf', btn('Choose its folder…', async () => { try { const path = await pickFolder('Choose the old Video Shelf folder'); if (path) { const r = await api('import', { path }); await refresh(); toast('Added ' + r.added) } } catch (e) { toast(e.message) } })));
   drawTools(); if (!$('setDlg').open) $('setDlg').showModal();
+}
+function signinSettings() { openSettings(); $('signin').scrollIntoView({ block: 'center' }) }
+function signinPart() {
+  const box = el('div'), now = { off: 'Not used', firefox: 'Using your sign-ins from Firefox', file: 'Using a cookies file' }[S.signin], pick = el('input'); box.id = 'signin';
+  pick.type = 'file'; pick.accept = '.txt'; pick.hidden = true;
+  const set = async (choice, text) => { try { await api('signin', { choice, text }); await refresh(); tell('changed'); openSettings(); toast(choice === 'off' ? 'Sign-in removed from the app.' : 'Done. Open the video again to try it.') } catch (e) { toast(e.message) } };
+  pick.onchange = async () => { if (pick.files[0]) set('file', await pick.files[0].text()) };
+  const row = el('div', 'line'); row.append(el('span', '', now), ...(S.signin === 'off' ? [btn('Use Firefox', () => set('firefox')), btn('Use a cookies file…', () => pick.click())] : [btn('Stop using it', () => set('off'))]), pick);
+  box.append(el('h3', '', 'Videos that need you to sign in'), el('p', '', 'X and some other sites show certain videos, such as age-restricted ones, only to people who are signed in. The app can use your own sign-in for those. The simplest way is to sign in to the site once in Firefox, then choose Use Firefox. Chrome and Edge don’t allow this.'), row,
+    el('p', '', 'It is used only on the sites that ask for it, and only from this computer. A cookies file works like a password, so don’t share it. Sites may limit accounts that are used by other programs.'));
+  return box;
 }
 function drawTools() {
   const t = $('toolLine'), k = S.tools, d = el('div', 'line'); if (!t) return;

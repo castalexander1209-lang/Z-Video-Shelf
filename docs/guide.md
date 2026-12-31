@@ -68,6 +68,17 @@ Drag a player past the edge of one window and drop it in another. A still pictur
 
 **Play in order** opens one player that works through the list. It moves on by itself after downloaded files, YouTube, Vimeo and photos. For other sites, click **Next**.
 
+## Videos that need you to sign in
+
+X hides age-restricted posts from anyone who isn't signed in, and some other sites do the same. The app can use your own sign-in for these:
+
+1. Install [Firefox](https://www.mozilla.org/firefox/) if you don't have it, and sign in to the site there.
+2. In the app, open **Settings > Videos that need you to sign in** and choose **Use Firefox**.
+
+Chrome and Edge don't let other programs read their sign-ins. If you don't want Firefox, you can choose a cookies file in the Netscape `cookies.txt` format instead. The app keeps a copy until you choose **Stop using it**. Treat such a file like a password.
+
+The sign-in is used only for sites that ask for one. Sites may limit accounts that are used by other programs, so consider that before using an account you depend on.
+
 ## Downloads
 
 The first download offers to fetch yt-dlp and FFmpeg (about 230 MB) and checks them against the checksums their makers publish. Set the quality and folder in **Settings**.

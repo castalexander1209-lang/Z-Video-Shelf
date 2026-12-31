@@ -132,6 +132,53 @@ class Players(unittest.TestCase):
         self.assertEqual(stream["urls"][1:], ["https://a.com/v/k.key", "https://a.com/v/seg1.ts", "https://b.com/seg2.ts?x=1"])
 
 
+class SignIn(unittest.TestCase):
+    X = "https://x.com/ann/status/123"
+    COOKIES = "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t1999999999\tname\tvalue\n"
+
+    def setUp(self):
+        os.makedirs(z.TOOLS, exist_ok=True)
+        self.addCleanup(z.do_signin, {"choice": "off"})
+
+    def test_off_unless_chosen(self):
+        with z.SignIn(self.X) as args:
+            self.assertEqual(args, [])
+
+    def test_file_is_checked_copied_and_forgotten(self):
+        with self.assertRaises(z.Problem):
+            z.do_signin({"choice": "file", "text": "my password"})
+        z.do_signin({"choice": "file", "text": self.COOKIES})
+        with z.SignIn(self.X) as args:
+            self.assertEqual(args[0], "--cookies")
+            self.assertNotEqual(args[1], z.COOKIES)
+            self.assertTrue(os.path.exists(args[1]))
+        self.assertFalse(os.path.exists(args[1]))
+        with z.SignIn("https://example.com/1") as other:
+            self.assertEqual(other, [])
+        z.do_signin({"choice": "off"})
+        self.assertFalse(os.path.exists(z.COOKIES))
+
+    def test_other_sites_get_it_only_after_asking(self):
+        z.do_signin({"choice": "file", "text": self.COOKIES})
+        calls = []
+
+        def fake(cmd, **_):
+            calls.append("--cookies" in cmd)
+            return subprocess.CompletedProcess(cmd, 0 if calls[-1] else 1, b"{}", b"ERROR: Please log in to see this")
+
+        real, z.subprocess.run = z.subprocess.run, fake
+        self.addCleanup(setattr, z.subprocess, "run", real)
+        self.addCleanup(z.wants_signin.discard, "example.org")
+        z.run_tool("https://www.example.org/v/1", ["-J"], 5)
+        self.assertEqual(calls, [False, True])
+
+    def test_messages(self):
+        self.assertIn("signed in", z.friendly_error(self.X, "[twitter] 1: No video could be found in this tweet"))
+        z.do_signin({"choice": "file", "text": self.COOKIES})
+        self.assertEqual(z.friendly_error(self.X, "[twitter] 1: No video could be found in this tweet"), "No video was found in this post.")
+        self.assertIn("didn't accept", z.friendly_error(self.X, "NSFW tweet requires authentication. Use --cookies"))
+
+
 class Updates(unittest.TestCase):
     def test_versions_compare_as_numbers(self):
         self.assertGreater(z.version_key("1.10.0"), z.version_key("1.9.9"))

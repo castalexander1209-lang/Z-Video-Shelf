@@ -1,5 +1,10 @@
 # What changed
 
+## 1.7.0
+
+- X, Reddit and other sites: the app can use your own sign-in from Firefox, or from a cookies file, for videos that are only shown to people who are signed in. Off unless you turn it on
+- Age-restricted X posts are no longer reported as having no video
+
 ## 1.6.0
 
 - GIFs have their own section and type, separate from videos and photos. GIFs that are really short videos repeat by themselves
