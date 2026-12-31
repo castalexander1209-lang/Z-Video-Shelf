@@ -1,5 +1,11 @@
 # What changed
 
+## 1.10.1
+
+- Cards can be dropped anywhere in another window. One that is showing the library turns to its workspace by itself; before, it ignored them
+- **Settings > Repeat videos when they finish**. A playlist played in order starts again from the top
+- Dropping a card on Workspace in the side menu no longer fails when it is held there for a moment
+
 ## 1.10.0
 
 - Saved workspaces can open with all their windows in full screen, each on its own monitor. **Windows > All windows full screen** does the same for what is open now

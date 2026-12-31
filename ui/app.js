@@ -27,6 +27,7 @@ async function refresh() {
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
   document.querySelectorAll('[data-job]').forEach(e => { const j = S.jobs[e.dataset.job]; if (j && j.state === 'running') e.textContent = working(e.dataset.job, j) });
   if ($('setDlg').open) { drawTools(); drawPhone() } makePictures();
+  everyPanel().forEach(p => { const m = p.screen.querySelector('video'), v = item(p.ref.slice(2)); if (m && v) m.loop = loops(p, v) });
   if (S.tools.busy || S.phone?.busy || jobs.some(j => j.state !== 'error') || S.items.some(v => v.status === 'pending'))
     timer = setTimeout(() => refresh().catch(e => toast(e.message)), 1000);
 }
@@ -266,13 +267,15 @@ async function rescan() { try { photos = (await api('scan')).photos; draw() } ca
 function draw() { drawSide(); drawTop(); if (view !== 'work') drawGrid() }
 function drawSide() {
   const side = $('side'), at = side.scrollTop;
+  // A drop is lost if the button under the mouse is replaced, so while dragging only the marking changes.
+  if (dragging && side.children.length) return side.querySelectorAll('.nav').forEach(b => { if (view === 'work') b.id === 'workNav' ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current') });
   const nav = (id, name, n) => { const b = btn('', () => go(id), 'nav'); b.append(el('span', '', name)); if (n != null) b.append(el('span', '', n)); if (view === id || id === 'src' && view.startsWith('src:')) b.setAttribute('aria-current', 'page'); return b };
   const head = (text, fn, label) => { const h = el('h2', '', text); if (fn) h.append(btn('+', fn, '', label)); return h };
   const brand = el('div', 'brand'), logo = el('img'); logo.src = '/icon.png'; logo.alt = ''; logo.width = 32; logo.height = 32; brand.append(logo, 'Z Video Shelf');
   // Drop a card on "Workspace" to open it, or hold it there to see the workspace and choose a spot.
-  const work = nav('work', 'Workspace', panels.length || null); let hold;
-  work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); hold ??= setTimeout(() => go('work'), 600) } };
-  work.ondragleave = () => { clearTimeout(hold); hold = null; work.classList.remove('drop') };
+  const work = nav('work', 'Workspace', panels.length || null); work.id = 'workNav'; let hold;
+  work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); if (view !== 'work') hold ??= setTimeout(() => go('work'), 600) } };
+  work.ondragleave = e => { if (work.contains(e.relatedTarget)) return; clearTimeout(hold); hold = null; work.classList.remove('drop') };
   work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
   const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
   out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
@@ -360,7 +363,7 @@ function tapped(ref, fn) { return () => { if (!selecting) return fn(); picked.ha
 function makeDraggable(c, t, pl) {
   c.draggable = true;
   c.ondragstart = e => { dragging = picked.has(t.ref) ? [...picked] : [t.ref]; e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('text/plain', t.title); e.dataTransfer.setData(CARDS, JSON.stringify(dragging)); dropping(true); tell('drag', { active: true }) };
-  c.ondragend = () => { dragging = null; dropping(false); tell('drag', { active: false }); document.querySelectorAll('.before,.drop').forEach(x => x.classList.remove('before', 'drop')); refresh().catch(() => { }) };
+  c.ondragend = () => { dragging = null; dropping(false); drawSide(); tell('drag', { active: false }); document.querySelectorAll('.before,.drop').forEach(x => x.classList.remove('before', 'drop')); refresh().catch(() => { }) };
   if (!pl) return;
   c.ondragover = e => { if (dragging && !dragging.includes(t.ref)) { e.preventDefault(); c.classList.add('before') } };
   c.ondragleave = () => c.classList.remove('before');
@@ -376,7 +379,13 @@ function dropCards(e) {
   drawTop(); drawSide();
 }
 $('work').ondragover = e => { if (e.dataTransfer.types.includes(CARDS)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } };
-$('work').ondrop = e => { e.preventDefault(); dropCards(e) };
+$('work').ondrop = e => { e.preventDefault(); e.stopPropagation(); dropCards(e) };
+/* Cards from another window can be dropped anywhere in this one. If it is showing the library, it turns to its workspace. */
+const visiting = e => started && !dragging && e.dataTransfer?.types.includes(CARDS) && !document.querySelector('dialog[open]');
+let turning = null;
+addEventListener('dragover', e => { if (!visiting(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (view !== 'work') turning ??= setTimeout(() => { turning = null; go('work') }, 350) });
+addEventListener('dragleave', e => { if (!e.relatedTarget) { clearTimeout(turning); turning = null } });
+addEventListener('drop', e => { if (e.defaultPrevented || !visiting(e)) return; clearTimeout(turning); turning = null; e.preventDefault(); if (view !== 'work') go('work'); dropCards(e) });
 const canGet = v => v.url && !v.hasFile && !v.clipOf && !S.jobs[v.id];
 /* Every view has the same menu; the ones without buttons on the card get those choices here too. */
 function fullMenu(t, pl) {
@@ -808,7 +817,18 @@ function controlAll(go) {
 }
 
 function step(p, by) { const n = p.i + by; if (!p.queue || p.dead || n < 0 || n >= p.queue.length) return; p.i = n; p.ref = p.queue[n]; thing(p.ref) ? show(p) : step(p, by) }
-function ended(p, v) { if (v && !v.watched) act('update', { id: v.id, watched: true }); if (!p.solo) step(p, 1) }
+/* Whether a player repeats: what was chosen on it, or else the setting. A list being played in order moves on instead. */
+const loops = (p, v) => p.loop ?? (!!v && (!p.queue || !!p.solo) && (v.kind === 'gif' || !!S.settings.loop && v.kind !== 'audio'));
+const sawAll = v => { if (v && !item(v.id)?.watched) act('update', { id: v.id, watched: true }) };
+function ended(p, v) {
+  sawAll(v); if (p.dead) return;
+  const f = p.screen.querySelector('iframe'), home = f && new URL(f.src).origin;
+  if (f && loops(p, v)) {
+    const say = x => f.contentWindow.postMessage(JSON.stringify(x), home);
+    if (home === YT) { say({ event: 'command', func: 'seekTo', args: [0, true] }); say({ event: 'command', func: 'playVideo', args: [] }) } else { say({ method: 'setCurrentTime', value: 0 }); say({ method: 'play' }) } return;
+  }
+  if (p.solo) return; if (S.settings.loop && p.queue && p.i === p.queue.length - 1 && v?.kind !== 'audio') p.i = -1; step(p, 1);
+}
 
 function panelMenu(anchor, p, t) {
   const m = p.screen.querySelector('video');
@@ -846,7 +866,7 @@ async function show(p) {
     // An old player can still report in after it was replaced; it must not speak for the new one.
     const current = () => p.el.contains(m); m.onplay = () => { m.dataset.began = 1; if (current()) setOn(p, true) }; m.onpause = () => current() && setOn(p, false);
     if (p.sound) { m.volume = p.sound.volume; m.muted = p.sound.muted } m.onvolumechange = () => { p.sound = { volume: m.volume, muted: m.muted }; if (current()) labelPlay() };
-    p.loop ??= t.v.kind === 'gif' && (!p.queue || p.solo); m.loop = p.loop; m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
+    m.loop = loops(p, t.v); let near = false; m.addEventListener('timeupdate', () => { if (m.loop && !near && t.v.kind !== 'gif' && m.currentTime > m.duration - .6) { near = true; if (current()) sawAll(t.v) } }); m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
     m.onended = () => ended(p, t.v); m.onerror = () => {
       if (!m.getAttribute('src')) return; if (!src.startsWith('/stream/')) return message(p, t, 'This file won’t play here.');
       // Addresses of streamed videos run out after a while. Ask for a new one, once.
@@ -976,7 +996,7 @@ async function saveLayout(name) {
   const others = team().filter(w => w.id !== me); collected = []; others.forEach(w => tell('collect', { to: w.id }));
   for (let i = 0; i < 20 && collected.length < others.length; i++) await new Promise(r => setTimeout(r, 50));
   const all = [{ from: me, part: mine.part, ...snapshot() }, ...collected].sort((a, b) => a.part - b.part);
-  const list = all.flatMap((w, screen) => w.panels.map(({ ref, time, paused, sound, loop, rate, rect }) => ({ ref, time, paused, sound, loop, rate, ...rect, screen })));
+  const list = all.flatMap((w, screen) => w.panels.map(({ ref, time, paused, sound, loop, rate, rect }) => ({ ref, time, paused, sound, loop: loop === false ? 'off' : !!loop, rate, ...rect, screen })));
   const real = (await api('desktop').catch(() => ({}))).windows || [];
   const screens = all.map(w => { const r = real.find(x => x.title === titleOf(w.from)); return { ...w.desk, ...(r && { cx: r.l + r.w / 2, cy: r.t + r.h / 2 }) } });
   const done = await act('layout', { name: n, panels: list, screens }); if (done) {
@@ -988,7 +1008,7 @@ async function saveLayout(name) {
 async function openLayout(l, full) {
   const count = Math.max(1, (l.screens || []).length), sets = Array.from({ length: count }, () => []), wins = team();
   go('work');
-  l.panels.forEach(({ ref, time, paused, sound, loop, rate, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, sound, loop, rate, rect: { x, y, w, h } }));
+  l.panels.forEach(({ ref, time, paused, sound, loop, rate, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, sound, loop: loop === 'off' ? false : loop || undefined, rate, rect: { x, y, w, h } }));
   let part = Math.max(...wins.map(w => w.part));
   wins.forEach((w, k) => { if (w.id === me) { [...panels].forEach(closePanel); loadPanels(sets[k] || []); openedLayout = l.id; drawTop(); drawSide() } else tell('load', { to: w.id, panels: sets[k] || [] }) });
   for (let k = wins.length; k < count; k++) await newWindow(sets[k], { as: { n: mine.n, group: mine.group, part: ++part }, bounds: l.screens[k] });
@@ -1247,7 +1267,7 @@ function openSettings() {
   const q = el('select'); q.setAttribute('aria-label', 'Best download quality');
   [[480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; q.append(o) });
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
-  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -1263,6 +1283,7 @@ function openSettings() {
     el('h3', '', 'Password'), el('p', '', 'This locks the app. It doesn’t encrypt files, so someone using your Windows account could still open downloads from their folder.'), pw,
     el('h3', '', 'Library'), line('Show every item at once, without “Show more”', choice('showAll', [['off', 'Off'], ['on', 'On']], S.settings.showAll ? 'on' : 'off', v => v === 'on')), el('p', '', 'With thousands of items, scrolling and opening sections may get slower.'),
     el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
+    line('Repeat videos when they finish', choice('loop', [['on', 'On'], ['off', 'Off']], S.settings.loop ? 'on' : 'off', v => v === 'on')),
     line('Double-click a video to fill the workspace', choice('dblclick', [['on', 'On'], ['off', 'Off']], S.settings.dblclick === false ? 'off' : 'on', v => v === 'on')),
     line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),
     el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),

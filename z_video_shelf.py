@@ -1653,7 +1653,7 @@ def do_layout(body):
             sound = p.get("sound")
             if isinstance(sound, dict):
                 panels[-1]["sound"] = {"volume": min(max(float(sound.get("volume", 1)), 0), 1), "muted": bool(sound.get("muted"))}
-            panels[-1]["loop"] = bool(p.get("loop"))
+            panels[-1]["loop"] = "off" if p.get("loop") == "off" else bool(p.get("loop"))  # False = whatever the setting says
             panels[-1]["rate"] = min(max(float(p.get("rate") or 1), 0.25), 4)
     # One entry for each window the layout covers: where it was on the desktop.
     # cx and cy are its middle in real pixels, which tells which monitor it was on.
@@ -1700,6 +1700,8 @@ def do_settings(body):
             db["settings"]["open"] = body["open"]
         if body.get("drag") in ("picture", "outline"):
             db["settings"]["drag"] = body["drag"]
+        if isinstance(body.get("loop"), bool):
+            db["settings"]["loop"] = body["loop"]
         if isinstance(body.get("dblclick"), bool):
             db["settings"]["dblclick"] = body["dblclick"]
         if body.get("corners") in (0, 8, 18):
