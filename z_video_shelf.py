@@ -1316,6 +1316,10 @@ def do_settings(body):
     with lock:
         if body.get("quality") in (480, 720, 1080, 2160):
             db["settings"]["quality"] = body["quality"]
+        if body.get("drag") in ("picture", "outline"):
+            db["settings"]["drag"] = body["drag"]
+        if body.get("corners") in (0, 8, 18):
+            db["settings"]["corners"] = body["corners"]
         if body.get("player") in ("site", "app"):
             db["settings"]["player"] = body["player"]
         if isinstance(body.get("view"), dict):
@@ -1546,7 +1550,7 @@ def do_lock(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
@@ -1914,6 +1918,38 @@ class Taskbar:
         self.user.EnumWindows(self.callback(look), 0)
         return found
 
+    def contents(self):
+        """Where each window's page is on the desktop, in real pixels, front window first.
+
+        Browsers report positions in scaled units that don't line up between monitors. Real pixels do.
+        """
+        c, w, user = self.c, self.w, self.user
+        user.SetThreadDpiAwarenessContext.argtypes, user.SetThreadDpiAwarenessContext.restype = [c.c_void_p], c.c_void_p
+        user.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+        user.EnumChildWindows.argtypes = [w.HWND, self.callback, w.LPARAM]
+        before = user.SetThreadDpiAwarenessContext(c.c_void_p(-4))  # -4 = every monitor in its own pixels
+        try:
+            out = []
+            for hwnd in self.windows():
+                title, areas = c.create_unicode_buffer(200), []
+                user.GetWindowTextW(hwnd, title, 200)
+
+                def look(child, _):
+                    name, r = c.create_unicode_buffer(64), w.RECT()
+                    user.GetClassNameW(child, name, 64)
+                    if name.value == "Chrome_RenderWidgetHostHWND" and user.IsWindowVisible(child) and user.GetWindowRect(child, c.byref(r)):
+                        areas.append((r.right - r.left, r.bottom - r.top, r.left, r.top))
+                    return True
+
+                user.EnumChildWindows(hwnd, self.callback(look), 0)
+                if areas:
+                    wide, high, left, top = max(areas, key=lambda a: a[0] * a[1])
+                    out.append({"title": title.value, "l": left, "t": top, "w": wide, "h": high})
+            return out
+        finally:
+            if before:
+                user.SetThreadDpiAwarenessContext(c.c_void_p(before))
+
     def message(self, hwnd, number, a, b=0):
         out = self.c.c_size_t()
         self.user.SendMessageTimeoutW(hwnd, number, a, b, 2, 500, self.c.byref(out))
@@ -1961,9 +1997,20 @@ class Taskbar:
             time.sleep(1)
 
 
+taskbar = []
+
+
+def do_desktop(body):
+    try:
+        return {"windows": taskbar[0].contents() if taskbar else []}
+    except Exception:
+        return {"windows": []}  # the page then falls back to the browser's own numbers
+
+
 def brand_windows():
     try:
-        Taskbar().watch()
+        taskbar.append(Taskbar())
+        taskbar[0].watch()
     except Exception:
         pass  # only the icon is affected
 

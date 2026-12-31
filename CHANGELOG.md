@@ -1,5 +1,10 @@
 # What changed
 
+## 1.4.0
+
+- Dragging a player to another window shows its picture there as you go, including on another monitor. A dashed outline is available in Settings
+- Rounded corners for players, in Settings
+
 ## 1.3.0
 
 - Many more sites play. The app finds players that sites describe on their pages, and knows more of the common ones

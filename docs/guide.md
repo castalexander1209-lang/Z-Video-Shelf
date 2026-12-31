@@ -53,7 +53,7 @@ Under **Windows**:
 - **Start a separate workspace** opens an independent one. **Open workspace window**, at the top of the library, does the same.
 - **Move everything to a new window** pops out what is open.
 
-Drag a player past the edge of one window and drop it in another. A dashed outline shows where it will land.
+Drag a player past the edge of one window and drop it in another. A still picture of it shows where it will land, or a dashed outline if you prefer that in **Settings > Workspace**.
 
 ### Saved workspaces
 

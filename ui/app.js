@@ -21,7 +21,7 @@ const act = async (name, body) => { try { const d = await api(name, body); await
 
 async function refresh() {
   clearTimeout(timer);
-  S = await api('state'); if (!$('setDlg').open) paint(S.settings.theme);
+  S = await api('state'); if (!$('setDlg').open) paint(S.settings.theme); document.documentElement.style.setProperty('--round', (S.settings.corners || 0) + 'px');
   const jobs = Object.values(S.jobs);
   const sig = JSON.stringify([S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
@@ -36,7 +36,7 @@ async function refresh() {
    dragged from one window to another. */
 const channel = new BroadcastChannel('zvs'), me = crypto.randomUUID(), peers = new Map();
 let started = false, mine = { n: 0, group: crypto.randomUUID(), part: 0 };
-const tell = (what, extra) => channel.postMessage({ what, from: me, ...mine, view: viewport(), on: anyOn, ...extra });
+const tell = (what, extra) => channel.postMessage({ what, from: me, ...mine, view: viewport(), dpr: devicePixelRatio, on: anyOn, ...extra });
 const team = () => [{ id: me, ...mine }, ...[...peers].map(([id, p]) => ({ id, ...p })).filter(p => p.group === mine.group)].sort((a, b) => a.part - b.part);
 const workName = p => { const all = [...peers.values(), mine].filter(x => x.group === p.group); return 'Workspace ' + p.n + (all.length > 1 ? ', screen ' + (all.map(x => x.part).sort((a, b) => a - b).indexOf(p.part) + 1) : '') };
 const otherWindows = () => [...peers].sort((a, b) => a[1].n - b[1].n || a[1].part - b[1].part);
@@ -52,7 +52,7 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'bye') { peers.delete(d.from); return started && drawTop() }
   if (d.what === 'who' && started) tell('here', { to: d.from });
   if (d.n) {
-    const was = peers.get(d.from); peers.set(d.from, { n: d.n, group: d.group, part: d.part, view: d.view, on: d.on });
+    const was = peers.get(d.from); peers.set(d.from, { n: d.n, group: d.group, part: d.part, view: d.view, dpr: d.dpr, on: d.on });
     if (started && (!was || was.n !== d.n || was.group !== d.group || was.part !== d.part)) drawTop(); else if (started) labelPlay();
   }
   if (!started) return;
@@ -60,7 +60,7 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'changed') refresh().catch(() => { });
   if (d.what === 'free') freeFile(d.id, true);
   if (d.what === 'drag') dropping(d.active);
-  if (d.what === 'ghost') ghost(d.rect);
+  if (d.what === 'ghost') ghost(d);
   if (d.what === 'offer') { offer = { id: d.id, from: d.from }; setTimeout(() => { if (offer?.id === d.id) offer = null }, 1500) }
   if (d.what === 'settled' && offer?.id === d.id) offer = null;
   if (d.what === 'claim') settle?.(d.id, d.from, { cx: d.cx, cy: d.cy });
@@ -68,7 +68,7 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'collect') tell('collected', { to: d.from, ...snapshot() });
   if (d.what === 'collected') collected.push(d);
   if (d.what === 'load') { [...panels].forEach(closePanel); refresh().then(() => { loadPanels(d.panels); go('work') }) }
-  if (d.what === 'open') { ghost(); refresh().then(() => { go('work'); loadPanels(d.panels) }) }
+  if (d.what === 'open') { ghost({}); refresh().then(() => { go('work'); loadPanels(d.panels) }) }
 };
 addEventListener('pagehide', () => tell('bye'));
 /* Handing a dragged player over. While the button is down only the first window hears the mouse, so on release it
@@ -80,13 +80,13 @@ for (const n of ['pointermove', 'pointerover', 'mousemove']) addEventListener(n,
 function handOver(p, back, hold, target) {
   const id = crypto.randomUUID(), b = boxOf(p); let wait;
   const finish = (to, place) => {
-    settle = null; clearTimeout(wait); tell('settled', { id }); if (target) tell('ghost', { to: target.id });
+    settle = null; clearTimeout(wait); tell('settled', { id }); if (!to) tell('ghost');
     if (!to || p.dead) return p.dead || back();
     tell('open', { to, panels: [{ ...alone(p), ...place }] }); closePanel(p);
   };
-  settle = (got, from, at) => { if (got === id) finish(from, { drop: { ...at, fx: hold.x, fy: hold.y, w: b.w, h: b.h } }) };
+  settle = (got, from, at) => { if (got === id) finish(from, { drop: { ...at, fx: hold.x, fy: hold.y, w: b.w * devicePixelRatio, h: b.h * devicePixelRatio } }) };
   tell('offer', { id });
-  wait = setTimeout(() => target ? finish(target.id, { desk: target.desk }) : finish(), 450);
+  wait = setTimeout(() => target ? finish(target.id, { box: target.box }) : finish(), 450);
 }
 async function joinWindows(as) {
   tell('who'); await new Promise(r => setTimeout(r, 250));
@@ -460,11 +460,11 @@ function loadPanels(list) {
   let gone = 0;
   list.forEach(x => {
     if (!thing(x.ref)) return gone++;
-    if (!x.desk && !x.drop) return void addPanel(x.ref, x);
+    if (!x.box && !x.drop) return void addPanel(x.ref, x);
     // Placed after opening, because the top bar can change height when the first player arrives.
-    const p = addPanel(x.ref, { ...x, rect: { x: 0, y: 0, w: .4, h: .4 } }), s = stage.getBoundingClientRect(), v = viewport(), d = x.drop, k = x.desk;
+    const p = addPanel(x.ref, { ...x, rect: { x: 0, y: 0, w: .4, h: .4 } }), s = stage.getBoundingClientRect(), d = x.drop, k = x.box; if (d) { d.w /= devicePixelRatio; d.h /= devicePixelRatio }
     if (d) { p.ratio = d.w / d.h; setBox(p, inReach({ l: d.cx - s.left - d.fx * d.w, t: d.cy - s.top - d.fy * d.h, w: d.w, h: d.h })) }
-    else { p.ratio = k.w / k.h; setBox(p, inReach({ l: k.l - v.x - s.left, t: k.t - v.y - s.top, w: k.w, h: k.h })) } });
+    else { p.ratio = k.w / k.h; setBox(p, inReach({ l: k.l - s.left, t: k.t - s.top, w: k.w, h: k.h })) } });
   drawTop(); drawSide(); if (gone) toast(gone + (gone === 1 ? ' item is' : ' items are') + ' no longer in your library.');
 }
 function closePanel(p) {
@@ -489,9 +489,33 @@ function tile() {
 }
 /* Some of the picture always stays where it can be grabbed. */
 const inReach = b => { const W = stage.clientWidth, H = stage.clientHeight; b.l = Math.min(W - 40, Math.max(40 - b.w, b.l)); b.t = Math.min(H - 40, Math.max(40 - b.h, b.t)); return b };
+/* What arrives from another window while a player is dragged over this one: its picture, or an outline. */
+let ghostPicture = '';
 function ghost(d) {
-  const g = $('ghost'); g.hidden = !d; if (!d) return;
-  const v = viewport(), s = stage.getBoundingClientRect(); Object.assign(g.style, { left: d.l - v.x - s.left + 'px', top: d.t - v.y - s.top + 'px', width: d.w + 'px', height: d.h + 'px' });
+  const g = $('ghost'); if (d.picture !== undefined) ghostPicture = d.picture;
+  if (!d.box) { g.hidden = true; ghostPicture = ''; return }
+  if (view !== 'work') { if (!d.over) return; go('work') }
+  g.hidden = false; g.className = ghostPicture ? '' : 'outline'; const image = ghostPicture ? `url("${ghostPicture}")` : ''; if (g.dataset.image !== image) { g.style.backgroundImage = image; g.dataset.image = image }
+  const s = stage.getBoundingClientRect(); Object.assign(g.style, { left: d.box.l - s.left + 'px', top: d.box.t - s.top + 'px', width: d.box.w + 'px', height: d.box.h + 'px' });
+}
+/* A still of a player, for the window it is dragged to. Sites don't let their players be copied, so those use the thumbnail. */
+function still(p) {
+  const t = thing(p.ref), m = p.screen.querySelector('video,img'); if (S.settings.drag === 'outline') return '';
+  try {
+    const w = m.videoWidth || m.naturalWidth, h = m.videoHeight || m.naturalHeight; if (!w) throw 0;
+    const k = Math.min(1, 900 / w), c = el('canvas'); c.width = w * k; c.height = h * k; c.getContext('2d').drawImage(m, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .75);
+  } catch { return t?.pic || '' }
+}
+/* Where every window's page is on the desktop: l and t in desktop units, k units to one of the page's own pixels.
+   Windows itself is asked for real pixels. Until it answers, or elsewhere, the browser's numbers have to do. */
+function desktop() {
+  const v = viewport(), map = { me: { l: v.x, t: v.y, k: 1 }, others: otherWindows().map(([id, w]) => ({ id, l: w.view.x, t: w.view.y, w: w.view.w, h: w.view.h, k: 1 })) };
+  api('desktop').then(({ windows }) => {
+    const at = w => windows.find(x => x.title === workName(w) + ' - Z Video Shelf'), own = at(mine); if (!own) return;
+    map.me = { l: own.l, t: own.t, k: devicePixelRatio };
+    map.others = otherWindows().map(([id, w]) => { const x = at(w); return x && { id, ...x, k: w.dpr || 1 } }).filter(Boolean);
+  }).catch(() => { });
+  return map;
 }
 function grab(e, p, how) {
   if (e.button || (p.max && how !== 'move') || document.fullscreenElement === p.el) return;
@@ -500,18 +524,27 @@ function grab(e, p, how) {
   const near = panels.filter(q => q !== p).map(boxOf), xs = [0, W, ...near.flatMap(b => [b.l, b.l + b.w])], ys = [0, H, ...near.flatMap(b => [b.t, b.t + b.h])];
   const snap = (v, at) => { let b = v, d = 9; at.forEach(a => { if (Math.abs(a - v) < d) { d = Math.abs(a - v); b = a } }); return b };
   let moved = false, target = null, away = false; const area = stage.getBoundingClientRect(), hold = { x: (sx - area.left - o.l) / o.w, y: (sy - area.top - o.t) / o.h };
-  const deskBox = (m, b) => { const s = stage.getBoundingClientRect(); return { l: m.screenX - m.clientX + s.left + b.l, t: m.screenY - m.clientY + s.top + b.t, w: b.w, h: b.h } };
+  const desk = how === 'move' && peers.size ? desktop() : null, told = new Set(), outline = S.settings.drag === 'outline'; let picture;
+  // Shows the player in each window it reaches into, and returns the one under the mouse.
+  const reach = (m, b) => {
+    const { l, t, k } = desk.me, s = stage.getBoundingClientRect(), box = { l: l + (s.left + b.l) * k, t: t + (s.top + b.t) * k, w: b.w * k, h: b.h * k }, x = l + m.clientX * k, y = t + m.clientY * k; let under = null;
+    for (const o of desk.others) {
+      const over = away && x >= o.l && x < o.l + o.w && y >= o.t && y < o.t + o.h, near = box.l < o.l + o.w && box.l + box.w > o.l && box.t < o.t + o.h && box.t + box.h > o.t;
+      if (!over && !near) { if (told.delete(o.id)) tell('ghost', { to: o.id }); continue }
+      const there = { l: (box.l - o.l) / o.k, t: (box.t - o.t) / o.k, w: box.w / o.k, h: box.h / o.k }; if (over && !under) under = { id: o.id, box: there };
+      picture ??= still(p); tell('ghost', { to: o.id, box: there, over, ...(told.has(o.id) ? {} : { picture }) }); told.add(o.id);
+    }
+    return under;
+  };
   const move = m => {
     const dx = m.clientX - sx, dy = m.clientY - sy;
     if (!moved) { if (Math.hypot(dx, dy) < 5 || p.max) return; moved = true; arranged = true; el.setPointerCapture(e.pointerId); stage.classList.add('moving') }
     if (how === 'move') {
       const b = { l: o.l + dx, t: o.t + dy, w: o.w, h: o.h }, outside = m.clientX < 0 || m.clientY < 0 || m.clientX >= innerWidth || m.clientY >= innerHeight;
-      away = outside; const over = outside && otherWindows().find(([, w]) => m.screenX >= w.view.x && m.screenX < w.view.x + w.view.w && m.screenY >= w.view.y && m.screenY < w.view.y + w.view.h);
-      if (target && (!over || over[0] !== target.id)) tell('ghost', { to: target.id });
-      target = over ? { id: over[0], desk: deskBox(m, b) } : null; if (target) tell('ghost', { to: target.id, rect: target.desk });
-      el.classList.toggle('leaving', !!target);
+      away = outside;
       const l = snap(b.l, xs), rr = snap(b.l + b.w, xs), t = snap(b.t, ys), bb = snap(b.t + b.h, ys);
-      b.l = l !== b.l ? l : rr - b.w; b.t = t !== b.t ? t : bb - b.h; return setBox(p, away && peers.size ? b : inReach(b));
+      b.l = l !== b.l ? l : rr - b.w; b.t = t !== b.t ? t : bb - b.h; setBox(p, away && peers.size ? b : inReach(b));
+      if (desk) { target = reach(m, boxOf(p)); el.classList.toggle('leaving', !!target && outline) } return;
     }
     const E = how.includes('e'), Wst = how.includes('w'), S = how.includes('s'), N = how.includes('n');
     let w = E ? snap(o.l + o.w + dx, xs) - o.l : Wst ? o.l + o.w - snap(o.l + dx, xs) : o.w, h = S ? snap(o.t + o.h + dy, ys) - o.t : N ? o.t + o.h - snap(o.t + dy, ys) : o.h;
@@ -524,7 +557,8 @@ function grab(e, p, how) {
   const up = m => {
     removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
     stage.classList.remove('moving'); el.classList.remove('leaving');
-    if (away && how === 'move' && peers.size) { const back = () => setBox(p, inReach({ ...boxOf(p) })); if (m.type === 'pointerup') return handOver(p, back, hold, target); if (target) tell('ghost', { to: target.id }); setBox(p, o) }
+    if (away && how === 'move' && peers.size) { const back = () => setBox(p, inReach({ ...boxOf(p) })); if (m.type === 'pointerup') return handOver(p, back, hold, target); tell('ghost'); setBox(p, o) }
+    else if (told.size) tell('ghost');
     if (!moved && how === 'move' && m.type === 'pointerup' && !e.target.closest('.bar')) tap(p);
   };
   addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
@@ -889,7 +923,7 @@ const PARTS = [['Background', 'bg'], ['Cards', 'card'], ['Text', 'ink'], ['Butto
 const light = c => { const [r, g, b] = [1, 3, 5].map(i => { const v = parseInt(c.slice(i, i + 2), 16) / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4 }); return .2126 * r + .7152 * g + .0722 * b };
 const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + .05) / (y + .05) };
 function paint(theme) {
-  const style = document.documentElement.style, c = theme && theme.colors; style.cssText = '';
+  const style = document.documentElement.style, c = theme && theme.colors; style.cssText = `--round:${S.settings.corners || 0}px`;
   try { c ? localStorage.setItem('theme', JSON.stringify(theme)) : localStorage.removeItem('theme') } catch { }
   if (!c || c.length !== 5) return;
   PARTS.forEach(([, k], i) => style.setProperty('--' + k, c[i]));
@@ -942,6 +976,7 @@ function openSettings() {
   const q = el('select'); q.setAttribute('aria-label', 'Best download quality');
   [[480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; q.append(o) });
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', key === 'corners' ? 'Corners of videos' : 'Shown while dragging'); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -955,6 +990,8 @@ function openSettings() {
   b.replaceChildren(el('h3', '', 'Colors'), colorSettings(), el('h3', '', 'Downloads'), line('Best quality', q),
     line('Saved in ' + S.settings.downloadDir, btn('Open', () => act('open-downloads')), btn('Change…', async () => { try { const path = await pickFolder('Choose a download folder'); if (path) { await act('settings', { path }); openSettings() } } catch (e) { toast(e.message) } })), t,
     el('h3', '', 'Password'), el('p', '', 'This locks the app. It doesn’t encrypt files, so someone using your Windows account could still open downloads from their folder.'), pw,
+    el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
+    line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),
     el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),
     el('h3', '', 'Site players'), line(S.players ? S.players + ' extra site players added' : 'Add players for more sites from a file', btn('Choose a file…', () => $('playersFile').click())),
     el('h3', '', 'Updates'), line('Version ' + S.version, btn('Check for updates', async () => { if (await checkUpdate(true)) { $('setDlg').close(); installUpdate() } })),
