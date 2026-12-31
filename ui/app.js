@@ -93,6 +93,8 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'control' && d.group === mine.group) controlAll(d.go);
   if (d.what === 'mute' && d.group === mine.group) muteAll(d.quiet);
   if (d.what === 'shift' && d.group === mine.group) shiftAll(d.by, d.last);
+  if (d.what === 'full') expectFull();
+  if (d.what === 'fullask') askFull();
   if (d.what === 'collect') tell('collected', { to: d.from, ...snapshot() });
   if (d.what === 'collected') collected.push(d);
   if (d.what === 'load') { [...panels].forEach(closePanel); refresh().then(() => { loadPanels(d.panels); go('work') }) }
@@ -204,22 +206,41 @@ const smallPhoto = p => (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p
 const onReddit = v => /(^|\.)(reddit\.com|redd\.it)$/.test(v.site);
 const onX = v => /(^|\.)(x|twitter)\.com$/.test(v.site);
 const KINDS = [['video', 'Videos'], ['gif', 'GIFs'], ['audio', 'Audio'], ['photo', 'Photos']];
-const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['x', 'Twitter', v => onX(v)], ['reddit', 'Reddit', v => onReddit(v)],
+const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['src', 'Sources', () => false],
   ['fav', 'Favorites', v => v.fav], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['clips', 'Clips', v => v.clipOf], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf && !v.linked]];
 /* Pictures from the chosen folders are listed by what they are too. */
 const isGif = p => /\.gif$/i.test(p.name);
 const folderPhotos = id => id === 'gif' ? photos.filter(isGif) : id === 'photos' ? photos.filter(p => !isGif(p)) : [];
+/* Where an item came from. A clip counts with the video it was cut from. */
+const SITES = { 'x.com': 'Twitter', 'reddit.com': 'Reddit', 'youtube.com': 'YouTube', 'vimeo.com': 'Vimeo', 'tiktok.com': 'TikTok', 'instagram.com': 'Instagram', 'facebook.com': 'Facebook', 'twitch.tv': 'Twitch', 'dailymotion.com': 'Dailymotion', 'soundcloud.com': 'SoundCloud', local: 'This computer' };
+const SAME = { 'twitter.com': 'x.com', 'redd.it': 'reddit.com', 'youtu.be': 'youtube.com', 'fb.watch': 'facebook.com', 'dai.ly': 'dailymotion.com' };
+function sourceOf(v) {
+  if (!v.url) { const from = v.clipOf && item(v.clipOf); return from ? sourceOf(from) : 'local' }
+  const parts = (v.site || '').split('.'), site = parts.slice(/^(co|com|net|org|ac|gov)$/.test(parts.at(-2)) && parts.at(-1).length === 2 ? -3 : -2).join('.'); return SAME[site] || site || 'local';
+}
+function sources() { const m = new Map(); S.items.forEach(v => { const k = sourceOf(v); m.set(k, (m.get(k) || 0) + 1) }); return [...m].map(([id, n]) => ({ id, n, name: SITES[id] || id })).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)) }
+let lastSource = '';
+const source = () => { const all = sources(), want = view.slice(4); return (all.find(s => s.id === want) || all[0])?.id };
+/* The types in a mixed tab can be turned off, and each tab remembers its own. */
+const kindOf = t => t.v ? t.v.kind : isGif(t.p) ? 'gif' : 'photo';
+const oneKind = () => ['vid', 'gif', 'audio', 'photos'].includes(view);
+const tabKey = () => view.startsWith('src') ? 'src' : view;
+const offHere = () => oneKind() ? [] : view === 'all' ? look.off : look.offs?.[tabKey()] || [];
+const setOff = off => setLook(view === 'all' ? { off } : { offs: { ...look.offs, [tabKey()]: off } });
 const playlist = () => view.startsWith('pl:') && S.playlists.find(p => p.id === view.slice(3));
 
-function current() {
+function current(everyKind) {
+  look ??= { ...defaults, ...S.settings.view };
   const q = $('search').value.toLowerCase().split(/\s+/).filter(Boolean), pl = playlist();
   let list;
   if (view === 'photos') list = [...S.items.filter(v => v.kind === 'photo').map(v => thing('v:' + v.id)), ...folderPhotos('photos').map(photoThing)];
   else if (pl) list = pl.refs.map(thing).filter(Boolean);
   else {
-    const f = view.startsWith('tag:') ? v => v.tags.some(t => t.toLowerCase() === view.slice(4).toLowerCase()) : (VIEWS.find(x => x[0] === view) || VIEWS[0])[2];
-    list = [...S.items.filter(f).filter(v => view !== 'all' || !look?.off?.includes(v.kind)).map(v => thing('v:' + v.id)), ...folderPhotos(view).map(photoThing)];
+    const f = view.startsWith('tag:') ? v => v.tags.some(t => t.toLowerCase() === view.slice(4).toLowerCase()) : view.startsWith('src:') ? (s => v => sourceOf(v) === s)(source()) : (VIEWS.find(x => x[0] === view) || VIEWS[0])[2];
+    list = [...S.items.filter(f).map(v => thing('v:' + v.id)), ...folderPhotos(view).map(photoThing)];
   }
+  if (everyKind) return list;
+  const off = offHere(); if (off.length) list = list.filter(t => !off.includes(kindOf(t)));
   return q.length ? list.filter(t => {
     const s = (t.v ? [t.v.title, t.v.description, t.v.note, t.v.author, t.v.url, ...t.v.tags] : [t.title, t.p.folder]).join(' ').toLowerCase();
     return q.every(w => s.includes(w)) }) : list;
@@ -228,6 +249,7 @@ const allTags = () => { const m = new Map(); S.items.forEach(v => v.tags.forEach
 
 const places = new Map();
 function go(v) {
+  if (v === 'src') v = 'src:' + lastSource; if (v.startsWith('src:')) { const was = view; view = v; lastSource = source() || ''; view = was; v = 'src:' + lastSource }
   if (view === v) return draw();
   // Each section keeps its place: how far down it was, how much was showing, and any search.
   if (view !== 'work') places.set(view, { top: $('library').scrollTop, shown, search: $('search').value });
@@ -241,7 +263,7 @@ async function rescan() { try { photos = (await api('scan')).photos; draw() } ca
 function draw() { drawSide(); drawTop(); if (view !== 'work') drawGrid() }
 function drawSide() {
   const side = $('side'), at = side.scrollTop;
-  const nav = (id, name, n) => { const b = btn('', () => go(id), 'nav'); b.append(el('span', '', name)); if (n != null) b.append(el('span', '', n)); if (view === id) b.setAttribute('aria-current', 'page'); return b };
+  const nav = (id, name, n) => { const b = btn('', () => go(id), 'nav'); b.append(el('span', '', name)); if (n != null) b.append(el('span', '', n)); if (view === id || id === 'src' && view.startsWith('src:')) b.setAttribute('aria-current', 'page'); return b };
   const head = (text, fn, label) => { const h = el('h2', '', text); if (fn) h.append(btn('+', fn, '', label)); return h };
   const brand = el('div', 'brand'), logo = el('img'); logo.src = '/icon.png'; logo.alt = ''; logo.width = 32; logo.height = 32; brand.append(logo, 'Z Video Shelf');
   // Drop a card on "Workspace" to open it, or hold it there to see the workspace and choose a spot.
@@ -249,7 +271,7 @@ function drawSide() {
   work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); hold ??= setTimeout(() => go('work'), 600) } };
   work.ondragleave = () => { clearTimeout(hold); hold = null; work.classList.remove('drop') };
   work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
-  const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, S.items.filter(f).length + folderPhotos(id).length))];
+  const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
   out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
   S.playlists.forEach(p => {
     const b = nav('pl:' + p.id, p.name, p.refs.length);
@@ -262,7 +284,7 @@ function drawSide() {
   if (tags.length) out.push(head('Tags'), ...tags.map(t => nav('tag:' + t.name, t.name, t.n)));
   const heading = head('Saved workspaces', () => panels.length || team().length > 1 ? saveLayout() : toast('Open some videos in the workspace first, then save how they are arranged.'), 'Save this workspace');
   out.push(heading, ...S.layouts.map(l => {
-    const b = nav('', l.name, l.panels.length), options = at => menu(at, [['Open', () => openLayout(l)], ['Open in a new window', () => newWindow([], { layout: l.id })],
+    const b = nav('', l.name, l.panels.length), options = at => menu(at, [['Open', () => openLayout(l)], [(l.screens || []).length > 1 ? 'Open all windows full screen' : 'Open full screen', () => openLayout(l, true)], ['Open in a new window', () => newWindow([], { layout: l.id })],
       (panels.length || team().length > 1) && ['Replace with what is open now', async () => { if (await ask('Replace “' + l.name + '”?', 'It will be saved the way the workspace looks now.', null, [['Replace', true]])) saveLayout(l.name) }],
       ['Rename…', async () => { const n = await ask('Rename saved workspace', '', l.name, [['Save']]); if (n) act('rename-layout', { id: l.id, name: n }) }],
       ['Delete…', async () => { if (await ask('Delete “' + l.name + '”?', 'Your videos stay in the library.', null, [['Delete', true]])) act('delete-layout', { id: l.id }) }]]);
@@ -279,15 +301,16 @@ function drawTop() {
   $('library').hidden = work; $('app').classList.toggle('working', work); $('work').hidden = !work; $('search').hidden = $('selBtn').hidden = work;
   $('addBtn').hidden = work;
   const name = peers.size ? workName(mine) : 'Workspace'; document.title = peers.size ? name + ' - Z Video Shelf' : 'Z Video Shelf';
-  $('heading').textContent = work ? name : view === 'photos' ? 'Photos' : pl ? pl.name : view.startsWith('tag:') ? view.slice(4) : (VIEWS.find(x => x[0] === view) || VIEWS[0])[1];
+  $('heading').textContent = work ? name : view === 'photos' ? 'Photos' : pl ? pl.name : view.startsWith('tag:') ? view.slice(4) : view.startsWith('src:') ? 'Sources' : (VIEWS.find(x => x[0] === view) || VIEWS[0])[1];
   if (work) {
     $('count').textContent = '';
     const any = panels.length || team().length > 1, now = S.layouts.find(l => l.id === openedLayout);
     const sav = any && btn('Save', () => now ? menu(sav, [['Save changes to “' + now.name + '”', () => saveLayout(now.name)], ['Save as a new workspace…', () => saveLayout()]]) : saveLayout());
-    const lay = (panels.length || S.layouts.length) && btn('More', () => menu(lay, [panels.length && ['Tidy up', () => { arranged = false; tile() }], panels.length && ['Close all videos', () => { [...panels].forEach(closePanel) }],
-      S.layouts.length && 'Open saved workspace', ...S.layouts.map(l => [l.name, () => openLayout(l)])]));
-    const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], panels.length && ['Move everything to a new window', popOut]]));
+    const lay = (panels.length || S.layouts.length) && btn('More', () => menu(lay, [panels.length && ['Close all videos', () => { [...panels].forEach(closePanel) }],
+      S.layouts.length && 'Open saved workspace', ...S.layouts.map(l => [l.name, () => openLayout(l)]), S.layouts.length && 'Open it full screen', ...S.layouts.map(l => [l.name, () => openLayout(l, true)])]));
+    const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], team().length > 1 && ['All windows full screen', () => fullAll()], panels.length && ['Move everything to a new window', popOut]]));
     if (panels.length || team().length > 1) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.push(b, muteButton(), shiftSlider()) }
+    if (panels.length) { const b = btn('Autofit', autofit); b.title = 'Fit everything in this window. Click again for another arrangement.'; acts.push(b) }
     acts.push(...[sav, win, lay].filter(Boolean));
     acts.push(btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', bareScreen));
   }
@@ -321,7 +344,7 @@ function drawGrid() {
   $('count').textContent = list.length ? list.length + (view === 'photos' ? (list.length === 1 ? ' photo' : ' photos') : list.length === 1 ? ' item' : ' items') : '';
   const e = $('empty'); e.hidden = !!list.length; e.replaceChildren();
   if (!list.length) {
-    const [a, b] = view === 'all' && !$('search').value && look.off.length && S.items.length ? ['Nothing to show', 'Turn on more types above to see the rest of your library.'] : all.length ? ['Everything here is hidden', 'None of these items has a picture. Turn off “Hide items without a picture” to see them.'] : $('search').value ? ['No matches', 'Try a different search.'] : view === 'photos' ? ['No photos yet', S.folders.length ? 'There are no pictures in the folders you picked.' : 'Choose a folder of photos. They stay where they are.']
+    const [a, b] = !$('search').value && offHere().length && current(true).length ? ['Nothing to show', 'Turn on more types above to see the rest.'] : all.length ? ['Everything here is hidden', 'None of these items has a picture. Turn off “Hide items without a picture” to see them.'] : $('search').value ? ['No matches', 'Try a different search.'] : view === 'photos' ? ['No photos yet', S.folders.length ? 'There are no pictures in the folders you picked.' : 'Choose a folder of photos. They stay where they are.']
       : pl ? ['This playlist is empty', 'Drag cards onto its name on the left, or use “Add to playlist” in a card’s More menu.']
       : S.items.length ? ['Nothing here yet', 'Items appear here as you mark, tag or download them.'] : ['Your shelf is empty', 'Choose “Add new” to paste links or pick files, or drop files here.'];
     e.append(el('strong', '', a), b);
@@ -372,12 +395,16 @@ function nameRow(t, pl, list) {
 }
 /* How the library is shown. Kept with the settings, so it is the same next time. */
 let look = null, lookTimer;
-const defaults = { mode: 'details', size: 260, hide: false, off: [] };
+const defaults = { mode: 'details', size: 260, hide: false, off: [], offs: {} };
 function setLook(change, quiet) { look = { ...look, ...change }; clearTimeout(lookTimer); lookTimer = setTimeout(() => api('settings', { view: look }).then(() => { S.settings.view = look }).catch(e => toast(e.message)), 400); if (!quiet) drawGrid() }
 const gridSize = n => Math.max(view !== 'photos' && look.mode === 'details' ? 190 : 90, n) + 'px';
 function drawViewBar(hidden) {
   const box = $('tools'), photo = view === 'photos', seg = el('div', 'seg'), parts = [];
   if (box.contains(document.activeElement) && document.activeElement.type === 'range') return; // don't pull the slider out of the hand
+  if (view.startsWith('src:')) {
+    const g = el('div', 'tabs'), now = source(); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Source');
+    sources().forEach(s => { const b = btn('', () => go('src:' + s.id), ''); b.append(s.name, el('span', '', s.n)); b.setAttribute('aria-pressed', s.id === now); g.append(b) }); parts.push(g);
+  }
   if (!photo) { [['details', 'Details'], ['pictures', 'Pictures'], ['names', 'Names']].forEach(([m, n]) => { const b = btn(n, () => setLook({ mode: m }), ''); b.setAttribute('aria-pressed', look.mode === m); seg.append(b) }); parts.push(seg) }
   if (photo || look.mode !== 'names') { const l = el('label', '', 'Size'), i = el('input'); i.type = 'range'; i.min = 90; i.max = 640; i.step = 10; i.value = look.size;
     i.oninput = () => { $('grid').style.setProperty('--size', gridSize(i.value)); setLook({ size: +i.value }, true) }; i.onchange = () => { i.blur(); drawGrid() }; l.append(i); parts.push(l) }
@@ -386,9 +413,10 @@ function drawViewBar(hidden) {
     const l = el('div', 'openin'), s = el('div', 'seg'); l.setAttribute('role', 'group'); l.setAttribute('aria-label', 'Open videos in'); l.append('Open videos', s);
     [['workspace', 'In the workspace'], ['here', 'Here']].forEach(([k, n]) => { const b = btn(n, () => act('settings', { open: k }).then(drawGrid), ''); b.setAttribute('aria-pressed', (S.settings.open || 'workspace') === k); s.append(b) }); parts.push(l);
   }
-  if (view === 'all') {
+  const off = offHere(), here = new Set(oneKind() ? [] : current(true).map(kindOf)), kinds = KINDS.filter(([k]) => here.has(k));
+  if (kinds.length > 1 || kinds.some(([k]) => off.includes(k))) {
     const g = el('div', 'kinds'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Show'); g.append(el('span', '', 'Show'));
-    KINDS.forEach(([k, name]) => { const on = !look.off.includes(k), b = btn(name, () => setLook({ off: on ? [...look.off, k] : look.off.filter(x => x !== k) }), ''); b.setAttribute('aria-pressed', on); g.append(b) }); parts.push(g);
+    kinds.forEach(([k, name]) => { const on = !off.includes(k), b = btn(name, () => setOff(on ? [...off, k] : off.filter(x => x !== k)), ''); b.setAttribute('aria-pressed', on); g.append(b) }); parts.push(g);
   }
   box.replaceChildren(...parts);
 }
@@ -528,23 +556,74 @@ function loadPanels(list) {
 }
 function closePanel(p) {
   if (p.dead) return; if (p.solo) return closeHere(); clearTimeout(p.timer); clearTimeout(p.check); p.dead = true; if (clipper?.p === p) closeClipper();
-  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
+  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; fitting = { name: '' }; openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
 }
 function fill(p) { p.max = !p.max; raise(p); place(p) }
-/* Rows of pictures, each at its own proportions, as large as they fit. */
-function tile() {
-  const n = panels.length, W = stage.clientWidth, H = stage.clientHeight, gap = 6; if (!n || !W) return;
-  const rs = panels.map(p => p.ratio || 1), total = rs.reduce((a, b) => a + b); let best = null;
-  for (let count = 1; count <= n; count++) {
-    const rows = [[]]; let sum = 0;
-    rs.forEach((r, i) => { if (rows.length < count && rows.at(-1).length && sum + r / 2 > total * rows.length / count) rows.push([]); rows.at(-1).push(i); sum += r });
-    const hs = rows.map(row => (W - gap * (row.length + 1)) / row.reduce((a, i) => a + rs[i], 0)), k = Math.min(1, (H - gap * (rows.length + 1)) / hs.reduce((a, b) => a + b));
-    const area = rows.reduce((a, row, j) => a + (hs[j] * k) ** 2 * row.reduce((x, i) => x + rs[i], 0), 0);
-    if (!best || area > best.area) best = { area, rows, hs: hs.map(h => h * k) };
+/* ---------- autofit ---------- */
+/* Every arrangement takes the pictures' proportions (rs) and a space, and gives boxes that don't overlap. */
+const GAP = 6;
+const covered = boxes => boxes.reduce((a, b) => a + b.w * b.h, 0);
+const biggest = list => list.reduce((a, b) => covered(b) > covered(a) + 1 ? b : a);
+const turned = boxes => boxes.map(b => ({ l: b.t, t: b.l, w: b.h, h: b.w }));
+/* Rows in which every picture has the same height, as large as they fit. */
+function inRows(rs, W, H) {
+  const n = rs.length, ways = []; let best = null, most = -1;
+  if (n < 11) for (let bits = 0; bits < 1 << n - 1; bits++) { const rows = [[0]]; for (let i = 1; i < n; i++) bits >> i - 1 & 1 ? rows.push([i]) : rows.at(-1).push(i); ways.push(rows) }
+  else { // too many to try them all, so only rows of about the same length
+    const total = rs.reduce((a, b) => a + b);
+    for (let count = 1; count <= n; count++) { const rows = [[]]; let sum = 0; rs.forEach((r, i) => { if (rows.length < count && rows.at(-1).length && sum + r / 2 > total * rows.length / count) rows.push([]); rows.at(-1).push(i); sum += r }); ways.push(rows) }
   }
-  let t = (H - best.hs.reduce((a, b) => a + b) - gap * (best.rows.length - 1)) / 2;
-  best.rows.forEach((row, j) => { const h = best.hs[j]; let l = (W - row.reduce((a, i) => a + rs[i] * h, 0) - gap * (row.length - 1)) / 2;
-    row.forEach(i => { panels[i].max = false; setBox(panels[i], { l, t, w: rs[i] * h, h }); l += rs[i] * h + gap }); t += h + gap });
+  for (const rows of ways) {
+    const hs = rows.map(row => Math.max(1, W - GAP * (row.length + 1)) / row.reduce((a, i) => a + rs[i], 0)), k = Math.min(1, Math.max(1, H - GAP * (rows.length + 1)) / hs.reduce((a, b) => a + b));
+    const area = rows.reduce((a, row, j) => a + (hs[j] * k) ** 2 * row.reduce((x, i) => x + rs[i], 0), 0); if (area > most + 1) { most = area; best = { rows, hs: hs.map(h => h * k) } }
+  }
+  const out = []; let t = (H - best.hs.reduce((a, b) => a + b) - GAP * (best.rows.length - 1)) / 2;
+  best.rows.forEach((row, j) => { const h = best.hs[j]; let l = (W - row.reduce((a, i) => a + rs[i] * h, 0) - GAP * (row.length - 1)) / 2; row.forEach(i => { out[i] = { l, t, w: rs[i] * h, h }; l += rs[i] * h + GAP }); t += h + GAP });
+  return out;
+}
+const inColumns = (rs, W, H) => turned(inRows(rs.map(r => 1 / r), H, W));
+/* Equal spaces, each picture in the middle of its own. */
+function inGrid(rs, W, H) {
+  const n = rs.length, tries = [];
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols), cw = (W - GAP * (cols + 1)) / cols, ch = (H - GAP * (rows + 1)) / rows; if (cw < 20 || ch < 20) continue;
+    tries.push(rs.map((r, i) => { const row = Math.floor(i / cols), inRow = row === rows - 1 ? n - row * cols : cols, w = Math.min(cw, ch * r), h = w / r;
+      return { l: (W - inRow * (cw + GAP) + GAP) / 2 + (i % cols) * (cw + GAP) + (cw - w) / 2, t: GAP + row * (ch + GAP) + (ch - h) / 2, w, h } }));
+  }
+  return tries.length ? biggest(tries) : inRows(rs, W, H);
+}
+/* One picture as the main one, with the others in a strip to its right. */
+function oneLarge(rs, W, H, main) {
+  const rest = rs.map((_, i) => i).filter(i => i !== main); if (!rest.length) return inRows(rs, W, H);
+  let best = null, most = -1;
+  for (let share = .12; share < .56; share += .04) {
+    const strip = W * share, r = rs[main], w = Math.min(W - strip - GAP, (H - 2 * GAP) * r), h = w / r, small = rest.map(i => rs[i]), side = biggest([inRows(small, strip, H), inColumns(small, strip, H)]);
+    const largest = Math.max(...side.map(b => b.w * b.h)), score = covered(side) + w * h * 1.5 - (largest * 1.6 > w * h ? 1e9 : 0); if (best && score <= most) continue;
+    const from = Math.min(...side.map(b => b.l)), wide = Math.max(...side.map(b => b.l + b.w)) - from, l = (W - w - GAP - wide) / 2, out = []; most = score;
+    out[main] = { l, t: (H - h) / 2, w, h }; side.forEach((b, k) => { out[rest[k]] = { ...b, l: b.l - from + l + w + GAP } }); best = out;
+  }
+  return best;
+}
+const below = (rs, W, H, main) => turned(oneLarge(rs.map(r => 1 / r), H, W, main)), evenly = (rs, W, H) => biggest([inRows(rs, W, H), inColumns(rs, W, H)]);
+const FITS = [
+  ['Best fit', (rs, W, H) => {
+    // One large and several small is only better when it covers clearly more.
+    const even = evenly(rs, W, H), uneven = rs.length < 9 && rs.length > 2 ? biggest(rs.flatMap((_, i) => [oneLarge(rs, W, H, i), below(rs, W, H, i)])) : even; return covered(uneven) > covered(even) * 1.12 ? uneven : even }],
+  ['One large, the rest beside it', oneLarge],
+  ['One large, the rest below it', below],
+  ['Rows', inRows], ['Columns', inColumns], ['Even grid', inGrid]];
+let fitting = { name: '' };
+const arrangement = name => { const i = panels.indexOf(fitting.main); return (FITS.find(f => f[0] === name)?.[1] || evenly)(panels.map(p => p.ratio || 1), stage.clientWidth, stage.clientHeight, i < 0 ? 0 : i) };
+function tile() { if (panels.length && stage.clientWidth) arrangement(fitting.name).forEach((b, i) => { panels[i].max = false; setBox(panels[i], b) }) }
+/* Each click shows the next arrangement. Those that would look the same for these videos are left out. */
+function autofit() {
+  if (!panels.length || !stage.clientWidth) return; const seen = [], W = stage.clientWidth;
+  // The large one is the player that was used last.
+  fitting = { ...fitting, main: panels.reduce((a, b) => +b.el.style.zIndex > +a.el.style.zIndex ? b : a) };
+  const alike = (a, b) => a.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - b[i][k]) < W * .015)), now = panels.map(boxOf);
+  for (const [name] of FITS) { const boxes = arrangement(name); if (!seen.some(s => alike(s.boxes, boxes))) seen.push({ name, boxes }) }
+  let at = arranged || panels.some(p => p.max) ? 0 : (seen.findIndex(s => s.name === fitting.name) + 1) % seen.length; if (alike(seen[at].boxes, now)) at = (at + 1) % seen.length;
+  fitting.name = seen[at].name; arranged = false; tile(); toast(seen.length > 1 ? `Autofit ${at + 1} of ${seen.length}: ${fitting.name.toLowerCase()}` : 'Fitted to the window');
 }
 /* Some of the picture always stays where it can be grabbed. */
 const inReach = b => { const W = stage.clientWidth, H = stage.clientHeight; b.l = Math.min(W - 40, Math.max(40 - b.w, b.l)); b.t = Math.min(H - 40, Math.max(40 - b.h, b.t)); return b };
@@ -895,19 +974,24 @@ async function saveLayout(name) {
   for (let i = 0; i < 20 && collected.length < others.length; i++) await new Promise(r => setTimeout(r, 50));
   const all = [{ from: me, part: mine.part, ...snapshot() }, ...collected].sort((a, b) => a.part - b.part);
   const list = all.flatMap((w, screen) => w.panels.map(({ ref, time, paused, sound, loop, rate, rect }) => ({ ref, time, paused, sound, loop, rate, ...rect, screen })));
-  const done = await act('layout', { name: n, panels: list, screens: all.map(w => w.desk) }); if (done) {
+  const real = (await api('desktop').catch(() => ({}))).windows || [];
+  const screens = all.map(w => { const r = real.find(x => x.title === titleOf(w.from)); return { ...w.desk, ...(r && { cx: r.l + r.w / 2, cy: r.t + r.h / 2 }) } });
+  const done = await act('layout', { name: n, panels: list, screens }); if (done) {
     openedLayout = done.id; drawSide();
     const u = all.reduce((a, w) => a + w.unsure, 0); drawTop();
     toast('Workspace saved' + (all.length > 1 ? ' across ' + all.length + ' windows' : '') + (u ? `. ${u === 1 ? 'One player’s site doesn’t' : u + ' players’ sites don’t'} share the current point, so ${u === 1 ? 'it' : 'they'} will start from the beginning.` : ', with each video’s current point'));
   }
 }
-async function openLayout(l) {
+async function openLayout(l, full) {
   const count = Math.max(1, (l.screens || []).length), sets = Array.from({ length: count }, () => []), wins = team();
   go('work');
   l.panels.forEach(({ ref, time, paused, sound, loop, rate, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, sound, loop, rate, rect: { x, y, w, h } }));
   let part = Math.max(...wins.map(w => w.part));
   wins.forEach((w, k) => { if (w.id === me) { [...panels].forEach(closePanel); loadPanels(sets[k] || []); openedLayout = l.id; drawTop(); drawSide() } else tell('load', { to: w.id, panels: sets[k] || [] }) });
   for (let k = wins.length; k < count; k++) await newWindow(sets[k], { as: { n: mine.n, group: mine.group, part: ++part }, bounds: l.screens[k] });
+  if (!full) return;
+  for (let i = 0; i < 150 && team().length < count; i++) await new Promise(r => setTimeout(r, 100));
+  await fullAll(Array.from({ length: count }, (_, k) => { const s = (l.screens || [])[k]; return s && { x: s.cx ?? s.x + s.w / 2, y: s.cy ?? s.y + s.h / 2 } }));
 }
 
 /* ---------- downloads ---------- */
@@ -1079,7 +1163,22 @@ async function bareScreen() {
   if (document.fullscreenElement) return document.exitFullscreen();
   try { await document.documentElement.requestFullscreen(); toast('Move the mouse to the top edge for the options. Press Esc to leave full screen.') } catch { toast('Full screen isn’t available here.') }
 }
-document.onfullscreenchange = () => drawTop();
+document.onfullscreenchange = () => { if (document.fullscreenElement) $('fullAsk').hidden = true; drawTop() };
+/* Every window of the workspace at once, each on its own monitor. A browser allows full screen only after a key or a
+   click in that very window, so the program moves each window into place and presses a key in it. */
+let wantFull = false;
+const titleOf = id => peers.size ? workName(id === me ? mine : peers.get(id) || mine) + ' - Z Video Shelf' : 'Z Video Shelf';
+async function fullAll(places = []) {
+  const wins = team().slice(0, places.length || undefined), others = wins.filter(w => w.id !== me);
+  others.forEach(w => tell('full', { to: w.id })); await expectFull(); await new Promise(r => setTimeout(r, 600));
+  const { done } = await api('spread', { windows: wins.map((w, k) => ({ title: titleOf(w.id), ...places[k] })) }).catch(() => ({ done: 0 }));
+  if (done) await new Promise(r => setTimeout(r, 700)); else if (wantFull) await document.documentElement.requestFullscreen().then(() => { wantFull = false }).catch(() => { });
+  askFull(); others.forEach(w => tell('fullask', { to: w.id }));
+}
+async function expectFull() { wantFull = true; if (view !== 'work') go('work'); if (document.fullscreenElement) await document.exitFullscreen().catch(() => { }) }
+function askFull() { if (wantFull && !document.fullscreenElement) $('fullAsk').hidden = false; wantFull = false }
+addEventListener('keydown', e => { if (e.key !== 'F24' || !wantFull) return; e.preventDefault(); wantFull = false; document.documentElement.requestFullscreen().catch(() => { wantFull = true }) }, true);
+$('fullAsk').onclick = () => { $('fullAsk').hidden = true; document.documentElement.requestFullscreen().catch(() => toast('Full screen isn’t available here.')) };
 
 /* ---------- colors ---------- */
 const THEMES = {

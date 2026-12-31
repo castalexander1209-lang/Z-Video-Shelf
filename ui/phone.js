@@ -26,8 +26,17 @@ function paint(theme) {
 }
 
 /* ---------- library ---------- */
-const onX = v => /(^|\.)(x|twitter)\.com$/.test(v.site), isGif = p => /\.gif$/i.test(p.name);
-const VIEWS = [['all', 'All', () => true], ['video', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['fav', 'Favorites', v => v.fav], ['x', 'Twitter', onX], ['reddit', 'Reddit', v => /(^|\.)(reddit\.com|redd\.it)$/.test(v.site)], ['clips', 'Clips', v => v.clipOf], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf]];
+const isGif = p => /\.gif$/i.test(p.name);
+const VIEWS = [['all', 'All', () => true], ['video', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['fav', 'Favorites', v => v.fav], ['src', 'Sources', () => false], ['clips', 'Clips', v => v.clipOf], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf]];
+const SITES = { 'x.com': 'Twitter', 'reddit.com': 'Reddit', 'youtube.com': 'YouTube', 'vimeo.com': 'Vimeo', 'tiktok.com': 'TikTok', 'instagram.com': 'Instagram', 'facebook.com': 'Facebook', 'twitch.tv': 'Twitch', 'dailymotion.com': 'Dailymotion', 'soundcloud.com': 'SoundCloud', local: 'On the computer' };
+const SAME = { 'twitter.com': 'x.com', 'redd.it': 'reddit.com', 'youtu.be': 'youtube.com', 'fb.watch': 'facebook.com', 'dai.ly': 'dailymotion.com' };
+function sourceOf(v) {
+  if (!v.url) { const from = v.clipOf && S.items.find(o => o.id === v.clipOf); return from ? sourceOf(from) : 'local' }
+  const parts = (v.site || '').split('.'), site = parts.slice(/^(co|com|net|org|ac|gov)$/.test(parts.at(-2)) && parts.at(-1).length === 2 ? -3 : -2).join('.'); return SAME[site] || site || 'local';
+}
+function sources() { const m = new Map(); S.items.forEach(v => { const k = sourceOf(v); m.set(k, (m.get(k) || 0) + 1) }); return [...m].map(([id, n]) => ({ id, n, name: SITES[id] || id })).sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)) }
+let lastSource = '';
+const source = () => { const all = sources(); return (all.find(s => s.id === lastSource) || all[0])?.id };
 const ofItem = v => ({ ref: 'v:' + v.id, v, title: v.title || v.url || 'Untitled', pic: v.thumb && '/thumbs/' + v.thumb, img: v.image && (v.hasFile ? '/media/' + v.id : v.thumb && '/thumbs/' + v.thumb) });
 const ofPhoto = p => ({ ref: 'p:' + p.id, p, title: p.name, pic: (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when, img: '/photo/' + p.id + '?' + p.when });
 function thing(ref) { const id = ref.slice(2); if (ref[0] === 'v') { const v = S.items.find(v => v.id === id); return v && ofItem(v) } const p = photos.find(p => p.id === id); return p && ofPhoto(p) }
@@ -36,6 +45,7 @@ function current() {
   const q = $('search').value.toLowerCase().split(/\s+/).filter(Boolean); let l;
   if (view.startsWith('pl:')) l = (S.playlists.find(p => p.id === view.slice(3))?.refs || []).map(thing).filter(Boolean);
   else if (view.startsWith('tag:')) l = S.items.filter(v => v.tags.some(t => t.toLowerCase() === view.slice(4).toLowerCase())).map(ofItem);
+  else if (view === 'src') l = (s => S.items.filter(v => sourceOf(v) === s))(source()).map(ofItem);
   else l = [...S.items.filter((VIEWS.find(x => x[0] === view) || VIEWS[0])[2]).map(ofItem), ...(view === 'photos' ? photos.filter(p => !isGif(p)) : view === 'gif' ? photos.filter(isGif) : []).map(ofPhoto)];
   return q.length ? l.filter(t => { const s = (t.v ? [t.title, t.v.description, t.v.note, t.v.author, t.v.url, ...t.v.tags] : [t.title]).join(' ').toLowerCase(); return q.every(w => s.includes(w)) }) : l;
 }
@@ -46,6 +56,7 @@ function draw() {
   const extra = heading(), chips = VIEWS.map(([id, name]) => { const b = btn(name, () => go(id)); if (id === view) b.setAttribute('aria-current', 'page'); return b });
   if (extra) { const b = btn(extra + ' ✕', () => go('all')); b.setAttribute('aria-current', 'page'); chips.unshift(b) }
   const x = $('chips').scrollLeft; $('chips').replaceChildren(...chips); $('chips').scrollLeft = extra ? 0 : x;
+  $('sources').hidden = view !== 'src'; if (view === 'src') { const y = $('sources').scrollLeft; $('sources').replaceChildren(...sources().map(s => { const b = btn(s.name, () => { lastSource = s.id; shown = 60; draw(); scrollTo(0, 0) }); if (s.id === source()) b.setAttribute('aria-current', 'page'); return b })); $('sources').scrollLeft = y }
   list = current(); const g = $('grid'); g.className = view === 'photos' ? 'photos' : '';
   const some = list.slice(0, shown), sig = view + JSON.stringify(some.map(t => [t.ref, t.title, t.pic, t.v && [t.v.kind, t.v.hasFile, t.v.status, S.jobs[t.v.id]]])); if (sig !== lastDraw) { lastDraw = sig; g.replaceChildren(...some.map(card)) }
   $('empty').hidden = !!list.length; $('empty').textContent = $('search').value ? 'No matches.' : 'Nothing here yet.';

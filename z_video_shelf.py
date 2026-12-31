@@ -1656,7 +1656,8 @@ def do_layout(body):
             panels[-1]["loop"] = bool(p.get("loop"))
             panels[-1]["rate"] = min(max(float(p.get("rate") or 1), 0.25), 4)
     # One entry for each window the layout covers: where it was on the desktop.
-    screens = [{k: float(s[k]) for k in "xywh"} for s in body.get("screens", [])[:8]]
+    # cx and cy are its middle in real pixels, which tells which monitor it was on.
+    screens = [{k: float(s[k]) for k in ("x", "y", "w", "h", "cx", "cy") if k in "xywh" or s.get(k) is not None} for s in body.get("screens", [])[:8]]
     if not panels:
         raise Problem("There is nothing in the workspace to save.")
     with lock:
@@ -1707,9 +1708,13 @@ def do_settings(body):
             db["settings"]["player"] = body["player"]
         if isinstance(body.get("view"), dict):
             view = body["view"]
+            offs = view.get("offs") if isinstance(view.get("offs"), dict) else {}
             db["settings"]["view"] = {"mode": view.get("mode") if view.get("mode") in ("details", "pictures", "names") else "details",
                                       "size": min(max(int(view.get("size") or 260), 90), 640), "hide": bool(view.get("hide")),
-                                      "off": [k for k in ("video", "gif", "audio", "photo") if k in (view.get("off") or [])]}
+                                      "off": [k for k in ("video", "gif", "audio", "photo") if k in (view.get("off") or [])],
+                                      # The same choice for the other tabs, by tab.
+                                      "offs": {str(name)[:100]: [k for k in ("video", "gif", "audio", "photo") if k in off]
+                                               for name, off in list(offs.items())[:300] if isinstance(off, list) and off}}
         if "theme" in body:
             t = body["theme"]
             if t is not None:
@@ -2579,10 +2584,10 @@ class Taskbar:
         return found
 
     def spread(self, wanted):
-        """Put windows on the monitors they belong to. wanted is a list of (title, x, y), the point being each one's middle."""
+        """Put windows on the monitors they belong to. wanted is a list of (title, middle), or None for where it is now."""
         c, w, user = self.c, self.w, self.user
-        ids = {o["title"]: o["id"] for o in self.contents()}
-        here = [(ids[title], (x, y)) for title, x, y in wanted if title in ids]
+        now = {o["title"]: o for o in self.contents()}
+        here = [(now[t]["id"], p or (now[t]["l"] + now[t]["w"] / 2, now[t]["t"] + now[t]["h"] / 2)) for t, p in wanted if t in now]
         user.SetThreadDpiAwarenessContext.argtypes, user.SetThreadDpiAwarenessContext.restype = [c.c_void_p], c.c_void_p
         user.IsZoomed.argtypes = user.IsIconic.argtypes = [w.HWND]
         user.ShowWindow.argtypes = [w.HWND, c.c_int]
@@ -2613,10 +2618,18 @@ class Taskbar:
 
         A page may only go full screen after a key or a click in that window, and one click can't count for two windows.
         """
-        w, user = self.w, self.user
+        c, w, user = self.c, self.w, self.user
         if front:
-            user.SetForegroundWindow.argtypes = [w.HWND]
-            user.SetForegroundWindow(hwnd)
+            user.SetForegroundWindow.argtypes = user.BringWindowToTop.argtypes = [w.HWND]
+            user.GetForegroundWindow.restype = w.HWND
+            user.GetWindowThreadProcessId.argtypes = [w.HWND, c.c_void_p]
+            if user.GetForegroundWindow() != hwnd and not user.SetForegroundWindow(hwnd):
+                # Windows may refuse this to a program in the background, unless it shares the front window's input.
+                mine, other = c.windll.kernel32.GetCurrentThreadId(), user.GetWindowThreadProcessId(user.GetForegroundWindow(), None)
+                user.AttachThreadInput(mine, other, True)
+                user.BringWindowToTop(hwnd)
+                user.SetForegroundWindow(hwnd)
+                user.AttachThreadInput(mine, other, False)
             time.sleep(0.15)
         user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
         user.PostMessageW(hwnd, 0x100, 0x87, 0x00760001)
@@ -2683,7 +2696,7 @@ def do_spread(body):
     """Put each window on its monitor, then let each go full screen."""
     if not taskbar:
         return {"done": 0}
-    wanted = [(str(x.get("title")), float(x.get("x") or 0), float(x.get("y") or 0)) for x in body.get("windows", [])[:8]]
+    wanted = [(str(x.get("title")), (float(x["x"]), float(x["y"])) if x.get("x") is not None else None) for x in body.get("windows", [])[:8]]
     try:
         ids = taskbar[0].spread(wanted)
         time.sleep(0.4)
