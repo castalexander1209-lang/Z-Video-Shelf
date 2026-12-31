@@ -44,6 +44,7 @@ input,textarea,select{width:100%;background:var(--card);border:1px solid var(--l
 #top h1{font-size:21px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:320px}
 #count{color:var(--dim);margin-right:auto;white-space:nowrap}
 #viewActs{display:flex;gap:8px;flex-wrap:wrap}
+#app:has(#work:not([hidden])) #viewActs .btn{padding:8px 11px}#app:has(#work:not([hidden])) #viewActs{align-items:center}
 #search{width:200px}
 #library{flex:1;overflow:auto;padding:20px}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:18px;align-items:start}
@@ -62,7 +63,8 @@ input,textarea,select{width:100%;background:var(--card);border:1px solid var(--l
 .name button{background:none;border:0;padding:5px 8px;text-align:left}.name button:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .name .more{opacity:0}.name:hover .more,.name .more:focus-visible{opacity:1}
 #dropHint{position:fixed;inset:12px;z-index:50;border:4px dashed var(--go);border-radius:16px;background:color-mix(in srgb,var(--bg) 80%,transparent);display:grid;place-items:center;font-size:24px;font-weight:600;pointer-events:none}
-.xnote{position:absolute;left:0;right:0;bottom:0;padding:8px 12px;background:#1c2423;font-size:14px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap}.xnote{opacity:0;pointer-events:none}.panel:hover .xnote,.panel:has(:focus-visible) .xnote{opacity:1;pointer-events:auto}.xnote button{background:none;border:0;color:#5fd0ba;text-decoration:underline;padding:2px}
+.xnote{position:absolute;left:0;right:0;bottom:0;padding:8px 12px;background:#1c2423;font-size:14px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap}.shift{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--dim)}.shift input{width:140px;padding:0;border:0;background:none;accent-color:var(--go)}.shift span{min-width:44px;font-variant-numeric:tabular-nums}
+.xnote{opacity:0;pointer-events:none}.xnote.stay{opacity:1;pointer-events:auto}.panel:hover .xnote,.panel:has(:focus-visible) .xnote{opacity:1;pointer-events:auto}.xnote button{background:none;border:0;color:#5fd0ba;text-decoration:underline;padding:2px}
 #more{text-align:center;padding:20px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;position:relative}
 .card.sel{outline:3px solid var(--go)}

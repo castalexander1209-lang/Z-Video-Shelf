@@ -1278,6 +1278,11 @@ def do_layout(body):
             panels.append(dict({k: float(p[k]) for k in "xywh"}, ref=p["ref"],
                                time=round(at, 2) if 0 <= at < 1e7 else 0, paused=bool(p.get("paused")),
                                screen=min(max(int(p.get("screen") or 0), 0), 7)))
+            sound = p.get("sound")
+            if isinstance(sound, dict):
+                panels[-1]["sound"] = {"volume": min(max(float(sound.get("volume", 1)), 0), 1), "muted": bool(sound.get("muted"))}
+            panels[-1]["loop"] = bool(p.get("loop"))
+            panels[-1]["rate"] = min(max(float(p.get("rate") or 1), 0.25), 4)
     # One entry for each window the layout covers: where it was on the desktop.
     screens = [{k: float(s[k]) for k in "xywh"} for s in body.get("screens", [])[:8]]
     if not panels:
@@ -1318,6 +1323,8 @@ def do_settings(body):
             db["settings"]["quality"] = body["quality"]
         if body.get("drag") in ("picture", "outline"):
             db["settings"]["drag"] = body["drag"]
+        if isinstance(body.get("dblclick"), bool):
+            db["settings"]["dblclick"] = body["dblclick"]
         if body.get("corners") in (0, 8, 18):
             db["settings"]["corners"] = body["corners"]
         if body.get("player") in ("site", "app"):
@@ -1550,7 +1557,7 @@ def do_lock(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
@@ -1944,7 +1951,7 @@ class Taskbar:
                 user.EnumChildWindows(hwnd, self.callback(look), 0)
                 if areas:
                     wide, high, left, top = max(areas, key=lambda a: a[0] * a[1])
-                    out.append({"title": title.value, "l": left, "t": top, "w": wide, "h": high})
+                    out.append({"id": hwnd, "title": title.value, "l": left, "t": top, "w": wide, "h": high})
             return out
         finally:
             if before:
@@ -2005,6 +2012,17 @@ def do_desktop(body):
         return {"windows": taskbar[0].contents() if taskbar else []}
     except Exception:
         return {"windows": []}  # the page then falls back to the browser's own numbers
+
+
+def do_close_window(body):
+    """For when the browser won't let the page close its own window."""
+    if taskbar:
+        for w in taskbar[0].contents():
+            if w["title"] == body.get("title"):
+                taskbar[0].user.PostMessageW.argtypes = [taskbar[0].w.HWND, taskbar[0].w.UINT, taskbar[0].w.WPARAM, taskbar[0].w.LPARAM]
+                taskbar[0].user.PostMessageW(w["id"], 0x10, 0, 0)  # the same as clicking the X
+                break
+    return {"ok": True}
 
 
 def brand_windows():

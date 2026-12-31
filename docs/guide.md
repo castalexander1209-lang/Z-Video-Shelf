@@ -30,11 +30,13 @@ Players show only their picture. Point at one to see its title and controls.
 | Play or pause one | Click the picture |
 | Move it | Drag the picture |
 | Resize it | Drag any edge or corner. It keeps its proportions |
-| Fill the workspace | Double-click it |
+| Fill the workspace | Double-click it. This can be turned off in Settings |
 | Use the keyboard | Select the player. Space plays, arrow keys move, and Shift with the arrow keys resizes |
 | Change speed, repeat, make a clip, use a frame | **⋯** on the player |
 | Play or pause everything | **Play all / Pause all** |
-| Line everything up again | **Tidy up** |
+| Mute or unmute everything | **Mute all / Unmute all**. Each video keeps its own volume |
+| Rewind or forward everything | Drag the slider at the top left or right. Every video moves by the same amount, up to five minutes |
+| Line everything up again | **More > Tidy up** |
 | Hide everything but the videos | **Full screen**. Touch the top edge with the mouse for the options, or press Esc to leave |
 
 **Players from websites** use the mouse themselves, so moving them takes one extra step. Drag the picture to move it, or click once to use the site's player. It can be dragged again after the mouse leaves it.
@@ -57,7 +59,7 @@ Drag a player past the edge of one window and drop it in another. A still pictur
 
 ### Saved workspaces
 
-**Save** keeps which players are open, where they are, in which window, and the point each one is at. Saved workspaces are listed in the side menu; click one to open it, along with any extra windows it needs. Point at one and choose **⋯** to open it in a new window, rename it, replace it with what is open now, or delete it.
+**Save** keeps which players are open, where they are, in which window, the point each one is at, and its volume, speed and repeat. Saved workspaces are listed in the side menu; click one to open it, along with any extra windows it needs. Point at one and choose **⋯** to open it in a new window, rename it, replace it with what is open now, or delete it.
 
 ## Playlists that play in order
 

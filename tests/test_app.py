@@ -195,7 +195,8 @@ class Running(unittest.TestCase):
 
     def test_layouts_and_colors_are_kept(self):
         self.ask("/api/setup", {"password": ""})
-        panel = {"ref": "v:" + "a" * 32, "x": 0, "y": -0.1, "w": 0.5, "h": 0.5, "time": 12.25, "screen": 1}
+        panel = {"ref": "v:" + "a" * 32, "x": 0, "y": -0.1, "w": 0.5, "h": 0.5, "time": 12.25, "screen": 1,
+                 "sound": {"volume": 0.3, "muted": True}, "rate": 1.5}
         desk = {"x": 1920, "y": 0, "w": 1920, "h": 1040}
         self.assertEqual(self.ask("/api/layout", {"name": "Two", "panels": [panel], "screens": [desk, desk]})[0], 200)
         colors = ["#101010", "#202020", "#ffffff", "#ffcc00", "#000000"]
@@ -209,6 +210,8 @@ class Running(unittest.TestCase):
         self.assertEqual([l["name"] for l in state["layouts"]], ["Both screens", "Other"])
         self.assertEqual(state["settings"]["theme"]["colors"], colors)
         saved = state["layouts"][0]
+        self.assertEqual(saved["panels"][0]["sound"], {"volume": 0.3, "muted": True})
+        self.assertEqual(saved["panels"][0]["rate"], 1.5)
         self.assertEqual((saved["panels"][0]["screen"], saved["panels"][0]["time"], len(saved["screens"])), (1, 12.25, 2))
 
     def test_files_from_this_computer(self):

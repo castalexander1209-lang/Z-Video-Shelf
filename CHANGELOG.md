@@ -1,5 +1,14 @@
 # What changed
 
+## 1.5.0
+
+- Play all and clicking a video go by what the video is really doing, and a video that gets stuck is loaded again where it was. Players the buttons can't reach say so, with a button to switch them
+- Mute all / Unmute all, which keeps each video's own volume
+- A slider that rewinds or forwards every video by the same amount
+- Saved workspaces remember volume, mute, speed and repeat
+- Close window in the workspace's top bar, also in full screen
+- Double-click to fill the workspace can be turned off
+
 ## 1.4.0
 
 - Dragging a player to another window shows its picture there as you go, including on another monitor. A dashed outline is available in Settings
