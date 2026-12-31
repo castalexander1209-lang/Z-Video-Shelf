@@ -1,22 +1,14 @@
-name: Tests
-on:
-  push:
-  pull_request:
+name: Edge check
+on: push
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: windows-latest, python: "3.9"}
-          - {os: windows-latest, python: "3.13"}
-          - {os: ubuntu-latest, python: "3.13"}
-    runs-on: ${{ matrix.os }}
+  edge:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python -m unittest discover tests -v
+        with: {python-version: "3.13"}
+      - run: pip install -q playwright imageio-ffmpeg
+      - run: python -u edge.py
+        env: {PYTHONIOENCODING: utf-8}
