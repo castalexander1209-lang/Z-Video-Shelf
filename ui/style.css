@@ -35,6 +35,7 @@ input,textarea,select{width:100%;background:var(--card);border:1px solid var(--l
 #side .nav[aria-current]{background:var(--card);font-weight:600;box-shadow:0 0 0 1px var(--line)}
 #side .nav.drop{outline:3px solid var(--go)}
 #side .update{background:var(--go);color:var(--on);font-weight:600;margin-bottom:6px}#side .update:hover{background:var(--go);text-decoration:underline}
+#side .saved{display:flex;align-items:center;border-radius:8px}#side .saved .nav{flex:1;min-width:0}#side .saved>button+button{background:none;border:0;border-radius:6px;padding:5px 7px;opacity:0}#side .saved:hover>button+button,#side .saved>button+button:focus-visible{opacity:1}#side .saved>button+button:hover{background:var(--line)}
 #side .hint{color:var(--dim);font-size:14px;margin:2px 10px}
 #side .end{margin-top:auto;padding-top:16px}
 
@@ -90,7 +91,7 @@ input,textarea,select{width:100%;background:var(--card);border:1px solid var(--l
 #selBar{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 24px #0004;padding:10px 14px;display:flex;gap:10px;align-items:center;white-space:nowrap}
 
 #work{flex:1;min-height:0}
-#stage{position:relative;width:100%;height:100%;overflow:clip;background:var(--stage)}
+#stage{position:relative;isolation:isolate;width:100%;height:100%;overflow:clip;background:var(--stage)}
 #stageEmpty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--dim);text-align:center;padding:20px}
 .panel{position:absolute;touch-action:none;user-select:none;cursor:grab;outline-offset:-3px}
 #stage.moving,#stage.moving .panel{cursor:grabbing}#stage.moving iframe,#stage.dropping iframe{pointer-events:none}

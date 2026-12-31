@@ -180,7 +180,12 @@ class Running(unittest.TestCase):
         colors = ["#101010", "#202020", "#ffffff", "#ffcc00", "#000000"]
         self.assertEqual(self.ask("/api/settings", {"theme": {"name": "Custom", "colors": colors}})[0], 200)
         self.assertEqual(self.ask("/api/settings", {"theme": {"name": "Bad", "colors": ["red;}"] * 5}})[0], 400)
+        self.ask("/api/layout", {"name": "Other", "panels": [panel]})
+        first = json.loads(self.ask("/api/state", {})[1])["layouts"][0]["id"]
+        self.assertEqual(self.ask("/api/rename-layout", {"id": first, "name": "other"})[0], 400)
+        self.assertEqual(self.ask("/api/rename-layout", {"id": first, "name": "Both screens"})[0], 200)
         state = json.loads(self.ask("/api/state", {})[1])
+        self.assertEqual([l["name"] for l in state["layouts"]], ["Both screens", "Other"])
         self.assertEqual(state["settings"]["theme"]["colors"], colors)
         saved = state["layouts"][0]
         self.assertEqual((saved["panels"][0]["screen"], saved["panels"][0]["time"], len(saved["screens"])), (1, 12.25, 2))

@@ -61,6 +61,9 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'free') freeFile(d.id, true);
   if (d.what === 'drag') dropping(d.active);
   if (d.what === 'ghost') ghost(d.rect);
+  if (d.what === 'offer') { offer = { id: d.id, from: d.from }; setTimeout(() => { if (offer?.id === d.id) offer = null }, 1500) }
+  if (d.what === 'settled' && offer?.id === d.id) offer = null;
+  if (d.what === 'claim') settle?.(d.id, d.from, { cx: d.cx, cy: d.cy });
   if (d.what === 'control' && d.group === mine.group) panels.forEach(p => control(p, d.go));
   if (d.what === 'collect') tell('collected', { to: d.from, ...snapshot() });
   if (d.what === 'collected') collected.push(d);
@@ -68,6 +71,23 @@ channel.onmessage = ({ data: d }) => {
   if (d.what === 'open') { ghost(); refresh().then(() => { go('work'); loadPanels(d.panels) }) }
 };
 addEventListener('pagehide', () => tell('bye'));
+/* Handing a dragged player over. While the button is down only the first window hears the mouse, so on release it
+   offers the player to all, and whichever window the mouse turns out to be over claims it. That needs no screen
+   coordinates, which can't be relied on between monitors with different scaling. */
+let offer = null, settle = null;
+const claim = e => { if (!offer || !e.isTrusted) return; const o = offer; offer = null; tell('claim', { to: o.from, id: o.id, cx: e.clientX, cy: e.clientY }) };
+for (const n of ['pointermove', 'pointerover', 'mousemove']) addEventListener(n, claim, true);
+function handOver(p, back, hold, target) {
+  const id = crypto.randomUUID(), b = boxOf(p); let wait;
+  const finish = (to, place) => {
+    settle = null; clearTimeout(wait); tell('settled', { id }); if (target) tell('ghost', { to: target.id });
+    if (!to || p.dead) return p.dead || back();
+    tell('open', { to, panels: [{ ...alone(p), ...place }] }); closePanel(p);
+  };
+  settle = (got, from, at) => { if (got === id) finish(from, { drop: { ...at, fx: hold.x, fy: hold.y, w: b.w, h: b.h } }) };
+  tell('offer', { id });
+  wait = setTimeout(() => target ? finish(target.id, { desk: target.desk }) : finish(), 450);
+}
 async function joinWindows(as) {
   tell('who'); await new Promise(r => setTimeout(r, 250));
   if (as) mine = as; else { const used = new Set([...peers.values()].map(p => p.n)); mine.n = 1; while (used.has(mine.n)) mine.n++ }
@@ -199,6 +219,16 @@ function drawSide() {
   if (!S.playlists.length) out.push(el('p', 'hint', 'None yet'));
   const tags = allTags();
   if (tags.length) out.push(head('Tags'), ...tags.map(t => nav('tag:' + t.name, t.name, t.n)));
+  const heading = head('Saved workspaces', () => panels.length || team().length > 1 ? saveLayout() : toast('Open some videos in the workspace first, then save how they are arranged.'), 'Save this workspace');
+  out.push(heading, ...S.layouts.map(l => {
+    const b = nav('', l.name, l.panels.length), options = at => menu(at, [['Open', () => openLayout(l)], ['Open in a new window', () => newWindow([], { layout: l.id })],
+      (panels.length || team().length > 1) && ['Replace with what is open now', async () => { if (await ask('Replace “' + l.name + '”?', 'It will be saved the way the workspace looks now.', null, [['Replace', true]])) saveLayout(l.name) }],
+      ['Rename…', async () => { const n = await ask('Rename saved workspace', '', l.name, [['Save']]); if (n) act('rename-layout', { id: l.id, name: n }) }],
+      ['Delete…', async () => { if (await ask('Delete “' + l.name + '”?', 'Your videos stay in the library.', null, [['Delete', true]])) act('delete-layout', { id: l.id }) }]]);
+    if (view === 'work' && openedLayout === l.id) b.setAttribute('aria-current', 'page');
+    b.onclick = () => openLayout(l); b.oncontextmenu = e => { e.preventDefault(); options({ left: e.clientX, top: e.clientY, bottom: e.clientY }) };
+    const row = el('div', 'saved'), more = btn('⋯', () => options(more), '', 'Options for ' + l.name); row.append(b, more); return row }));
+  if (!S.layouts.length) out.push(el('p', 'hint', 'None yet'));
   const end = el('div', 'end'); if (update) end.append(btn('Update to ' + update, installUpdate, 'nav update')); end.append(btn('Settings', openSettings, 'nav'));
   if (S.hasPassword) end.append(btn('Lock', async () => { await api('lock').catch(() => { }); tell('lock'); location.reload() }, 'nav'));
   out.push(end); side.replaceChildren(...out); side.scrollTop = at;
@@ -211,14 +241,12 @@ function drawTop() {
   $('heading').textContent = work ? name : view === 'photos' ? 'Photos' : pl ? pl.name : view.startsWith('tag:') ? view.slice(4) : (VIEWS.find(x => x[0] === view) || VIEWS[0])[1];
   if (work) {
     $('count').textContent = '';
-    const lay = btn('Layouts', () => menu(lay, [
-      (panels.length || team().length > 1) && ['Save this layout…', saveLayout],
-      ...S.layouts.flatMap(l => [['Open “' + l.name + '”', () => openLayout(l)], ['Open “' + l.name + '” in a new window', () => newWindow([], { layout: l.id })]]),
-      ...S.layouts.map(l => ['Delete “' + l.name + '”', async () => { if (await ask('Delete the layout “' + l.name + '”?', 'Your videos stay in the library.', null, [['Delete', true]])) act('delete-layout', { id: l.id }) }]),
-      !panels.length && !S.layouts.length && 'Open some videos, then save how they are arranged.']));
+    const any = panels.length || team().length > 1, now = S.layouts.find(l => l.id === openedLayout);
+    const sav = any && btn('Save', () => now ? menu(sav, [['Save changes to “' + now.name + '”', () => saveLayout(now.name)], ['Save as a new workspace…', () => saveLayout()]]) : saveLayout());
+    const lay = S.layouts.length && btn('Open saved', () => menu(lay, S.layouts.map(l => [l.name, () => openLayout(l)])));
     const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], panels.length && ['Move everything to a new window', popOut]]));
     if (panels.length || team().length > 1) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.push(b) }
-    acts.push(lay, win); if (panels.length) acts.push(btn('Tidy up', () => { arranged = false; tile() }));
+    acts.push(...[sav, lay, win].filter(Boolean)); if (panels.length) acts.push(btn('Tidy up', () => { arranged = false; tile() }));
     acts.push(btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', bareScreen)); if (panels.length) acts.push(btn('Close all', () => { [...panels].forEach(closePanel) }));
   }
   if (pl) {
@@ -228,6 +256,7 @@ function drawTop() {
     if (pl.refs.length) acts.push(btn('Play in order', () => play(pl.refs, true)), btn('Open together', () => play(pl.refs)));
     acts.push(m);
   }
+  if (!work) acts.push(btn('Open workspace window', () => newWindow([])));
   if (view === 'photos') { const f = btn('Folders', () => folderMenu(f)); acts.push(f) }
   $('viewActs').replaceChildren(...acts); labelPlay();
   $('stageEmpty').hidden = !!panels.length; $('app').classList.toggle('bare', work && document.fullscreenElement === document.documentElement);
@@ -431,14 +460,16 @@ function loadPanels(list) {
   let gone = 0;
   list.forEach(x => {
     if (!thing(x.ref)) return gone++;
-    let rect = x.rect;
-    if (x.desk) { const v = viewport(), s = stage.getBoundingClientRect(); rect = { x: (x.desk.l - v.x - s.left) / s.width, y: (x.desk.t - v.y - s.top) / s.height, w: x.desk.w / s.width, h: x.desk.h / s.height } }
-    addPanel(x.ref, { ...x, rect }) });
+    if (!x.desk && !x.drop) return void addPanel(x.ref, x);
+    // Placed after opening, because the top bar can change height when the first player arrives.
+    const p = addPanel(x.ref, { ...x, rect: { x: 0, y: 0, w: .4, h: .4 } }), s = stage.getBoundingClientRect(), v = viewport(), d = x.drop, k = x.desk;
+    if (d) { p.ratio = d.w / d.h; setBox(p, inReach({ l: d.cx - s.left - d.fx * d.w, t: d.cy - s.top - d.fy * d.h, w: d.w, h: d.h })) }
+    else { p.ratio = k.w / k.h; setBox(p, inReach({ l: k.l - v.x - s.left, t: k.t - v.y - s.top, w: k.w, h: k.h })) } });
   drawTop(); drawSide(); if (gone) toast(gone + (gone === 1 ? ' item is' : ' items are') + ' no longer in your library.');
 }
 function closePanel(p) {
   if (p.dead) return; clearTimeout(p.timer); p.dead = true; if (clipper?.p === p) closeClipper();
-  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) arranged = false; else if (!arranged) tile(); drawSide(); drawTop();
+  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
 }
 function fill(p) { p.max = !p.max; raise(p); place(p) }
 /* Rows of pictures, each at its own proportions, as large as they fit. */
@@ -468,19 +499,19 @@ function grab(e, p, how) {
   const W = stage.clientWidth, H = stage.clientHeight, o = boxOf(p), sx = e.clientX, sy = e.clientY, r = p.ratio, el = p.el;
   const near = panels.filter(q => q !== p).map(boxOf), xs = [0, W, ...near.flatMap(b => [b.l, b.l + b.w])], ys = [0, H, ...near.flatMap(b => [b.t, b.t + b.h])];
   const snap = (v, at) => { let b = v, d = 9; at.forEach(a => { if (Math.abs(a - v) < d) { d = Math.abs(a - v); b = a } }); return b };
-  let moved = false, target = null;
+  let moved = false, target = null, away = false; const area = stage.getBoundingClientRect(), hold = { x: (sx - area.left - o.l) / o.w, y: (sy - area.top - o.t) / o.h };
   const deskBox = (m, b) => { const s = stage.getBoundingClientRect(); return { l: m.screenX - m.clientX + s.left + b.l, t: m.screenY - m.clientY + s.top + b.t, w: b.w, h: b.h } };
   const move = m => {
     const dx = m.clientX - sx, dy = m.clientY - sy;
     if (!moved) { if (Math.hypot(dx, dy) < 5 || p.max) return; moved = true; arranged = true; el.setPointerCapture(e.pointerId); stage.classList.add('moving') }
     if (how === 'move') {
       const b = { l: o.l + dx, t: o.t + dy, w: o.w, h: o.h }, outside = m.clientX < 0 || m.clientY < 0 || m.clientX >= innerWidth || m.clientY >= innerHeight;
-      const over = outside && otherWindows().find(([, w]) => m.screenX >= w.view.x && m.screenX < w.view.x + w.view.w && m.screenY >= w.view.y && m.screenY < w.view.y + w.view.h);
+      away = outside; const over = outside && otherWindows().find(([, w]) => m.screenX >= w.view.x && m.screenX < w.view.x + w.view.w && m.screenY >= w.view.y && m.screenY < w.view.y + w.view.h);
       if (target && (!over || over[0] !== target.id)) tell('ghost', { to: target.id });
       target = over ? { id: over[0], desk: deskBox(m, b) } : null; if (target) tell('ghost', { to: target.id, rect: target.desk });
       el.classList.toggle('leaving', !!target);
       const l = snap(b.l, xs), rr = snap(b.l + b.w, xs), t = snap(b.t, ys), bb = snap(b.t + b.h, ys);
-      b.l = l !== b.l ? l : rr - b.w; b.t = t !== b.t ? t : bb - b.h; return setBox(p, target ? b : inReach(b));
+      b.l = l !== b.l ? l : rr - b.w; b.t = t !== b.t ? t : bb - b.h; return setBox(p, away && peers.size ? b : inReach(b));
     }
     const E = how.includes('e'), Wst = how.includes('w'), S = how.includes('s'), N = how.includes('n');
     let w = E ? snap(o.l + o.w + dx, xs) - o.l : Wst ? o.l + o.w - snap(o.l + dx, xs) : o.w, h = S ? snap(o.t + o.h + dy, ys) - o.t : N ? o.t + o.h - snap(o.t + dy, ys) : o.h;
@@ -493,7 +524,7 @@ function grab(e, p, how) {
   const up = m => {
     removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
     stage.classList.remove('moving'); el.classList.remove('leaving');
-    if (target) { tell('ghost', { to: target.id }); if (m.type === 'pointerup') { tell('open', { to: target.id, panels: [{ ...alone(p), desk: target.desk }] }); return closePanel(p) } setBox(p, o) }
+    if (away && how === 'move' && peers.size) { const back = () => setBox(p, inReach({ ...boxOf(p) })); if (m.type === 'pointerup') return handOver(p, back, hold, target); if (target) tell('ghost', { to: target.id }); setBox(p, o) }
     if (!moved && how === 'move' && m.type === 'pointerup' && !e.target.closest('.bar')) tap(p);
   };
   addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
@@ -659,24 +690,26 @@ function openClipper(p) {
 }
 
 /* ---------- layouts ---------- */
-let collected = [];
+let collected = [], openedLayout = '';
 const snapshot = () => ({ panels: panels.map(packed), unsure: panels.filter(p => position(p) === null).length, desk: { x: screenX, y: screenY, w: outerWidth, h: outerHeight } });
-async function saveLayout() {
-  const n = await ask('Save layout', 'Using a name you already have replaces that layout.', '', [['Save']]); if (!n) return;
+async function saveLayout(name) {
+  const n = name || await ask('Save workspace', 'This keeps what is open, where it is, and the point each video is at. Using a name you already have replaces that one.', '', [['Save']]); if (!n) return;
   const others = team().filter(w => w.id !== me); collected = []; others.forEach(w => tell('collect', { to: w.id }));
   for (let i = 0; i < 20 && collected.length < others.length; i++) await new Promise(r => setTimeout(r, 50));
   const all = [{ from: me, part: mine.part, ...snapshot() }, ...collected].sort((a, b) => a.part - b.part);
   const list = all.flatMap((w, screen) => w.panels.map(p => ({ ref: p.ref, time: p.time, paused: p.paused, ...p.rect, screen })));
-  if (await act('layout', { name: n, panels: list, screens: all.map(w => w.desk) })) {
+  const done = await act('layout', { name: n, panels: list, screens: all.map(w => w.desk) }); if (done) {
+    openedLayout = done.id; drawSide();
     const u = all.reduce((a, w) => a + w.unsure, 0); drawTop();
-    toast('Layout saved' + (all.length > 1 ? ' across ' + all.length + ' windows' : '') + (u ? `. ${u === 1 ? 'One player’s site doesn’t' : u + ' players’ sites don’t'} share the current point, so ${u === 1 ? 'it' : 'they'} will start from the beginning.` : ', with each video’s current point'));
+    toast('Workspace saved' + (all.length > 1 ? ' across ' + all.length + ' windows' : '') + (u ? `. ${u === 1 ? 'One player’s site doesn’t' : u + ' players’ sites don’t'} share the current point, so ${u === 1 ? 'it' : 'they'} will start from the beginning.` : ', with each video’s current point'));
   }
 }
 async function openLayout(l) {
   const count = Math.max(1, (l.screens || []).length), sets = Array.from({ length: count }, () => []), wins = team();
+  go('work');
   l.panels.forEach(({ ref, time, paused, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, rect: { x, y, w, h } }));
   let part = Math.max(...wins.map(w => w.part));
-  wins.forEach((w, k) => { if (w.id === me) { [...panels].forEach(closePanel); loadPanels(sets[k] || []) } else tell('load', { to: w.id, panels: sets[k] || [] }) });
+  wins.forEach((w, k) => { if (w.id === me) { [...panels].forEach(closePanel); loadPanels(sets[k] || []); openedLayout = l.id; drawTop(); drawSide() } else tell('load', { to: w.id, panels: sets[k] || [] }) });
   for (let k = wins.length; k < count; k++) await newWindow(sets[k], { as: { n: mine.n, group: mine.group, part: ++part }, bounds: l.screens[k] });
 }
 

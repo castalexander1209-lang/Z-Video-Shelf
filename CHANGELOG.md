@@ -6,6 +6,10 @@
 - Three ways to see the library: Details, Pictures or Names, with a size slider
 - Hide items without a picture, such as links that no longer work
 - Files without a picture get one from the video itself
+- Saved workspaces (called layouts before) are listed in the side menu, where you can open, rename, replace and delete them
+- Dragging a player to another window works with monitors at different scaling
+- **Open workspace window** at the top of every library view
+- In full screen, videos no longer cover the options at the top
 - X posts: sturdier previews and players, clearer messages when X keeps a post from other apps, and a quick way to open it on X
 
 ## 1.1.0

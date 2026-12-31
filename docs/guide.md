@@ -43,15 +43,15 @@ Players show only their picture. Point at one to see its title and controls.
 
 Under **Windows**:
 
-- **Extend this workspace** adds another window to the same workspace. If you allow it to manage windows, the new one goes straight to your other monitor. Play all and layouts cover every window.
-- **Start a separate workspace** opens an independent one.
+- **Extend this workspace** adds another window to the same workspace. If you allow it to manage windows, the new one goes straight to your other monitor. Play all and Save cover every window.
+- **Start a separate workspace** opens an independent one. **Open workspace window**, at the top of the library, does the same.
 - **Move everything to a new window** pops out what is open.
 
 Drag a player past the edge of one window and drop it in another. A dashed outline shows where it will land.
 
-### Layouts
+### Saved workspaces
 
-**Layouts** saves which players are open, where they are, in which window, and the point each one is at. Opening it brings back any extra windows it needs. Saving under an existing name replaces it.
+**Save** keeps which players are open, where they are, in which window, and the point each one is at. Saved workspaces are listed in the side menu; click one to open it, along with any extra windows it needs. Point at one and choose **⋯** to open it in a new window, rename it, replace it with what is open now, or delete it.
 
 ## Playlists that play in order
 

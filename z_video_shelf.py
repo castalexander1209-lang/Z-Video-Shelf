@@ -1193,8 +1193,21 @@ def do_layout(body):
         same = next((l for l in db["layouts"] if l["name"].lower() == name.lower()), None)
         if same:
             same.update(panels=panels, screens=screens)
+            saved = same
         else:
-            db["layouts"].append({"id": uuid.uuid4().hex, "name": name, "panels": panels, "screens": screens})
+            saved = {"id": uuid.uuid4().hex, "name": name, "panels": panels, "screens": screens}
+            db["layouts"].append(saved)
+        save()
+        return {"id": saved["id"]}
+
+
+def do_rename_layout(body):
+    name = named(body)
+    with lock:
+        l = find(body.get("id"), "layouts")
+        if any(o is not l and o["name"].lower() == name.lower() for o in db["layouts"]):
+            raise Problem("Another saved workspace already has that name.")
+        l["name"] = name
         save()
     return {"ok": True}
 
@@ -1442,7 +1455,7 @@ ACTIONS = {"/api/" + k: f for k, f in {
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
-    "delete-playlist": do_delete_playlist, "layout": do_layout, "delete-layout": do_delete_layout,
+    "delete-playlist": do_delete_playlist, "layout": do_layout, "delete-layout": do_delete_layout, "rename-layout": do_rename_layout,
     "settings": do_settings, "open-downloads": do_open_downloads, "import": do_import, "window": do_window, "handoff": do_handoff,
     "password": do_password, "lock": do_lock}.items()}
 

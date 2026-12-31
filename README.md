@@ -11,7 +11,7 @@ Your own shelf for videos, audio and photos. Paste links and get cards you can c
 - **See it your way.** Full details, just pictures at any size, or just names.
 - **A workspace for playing several things at once.** Just the pictures, with controls when you point at them. Drag, resize and overlap them, and play or pause them together.
 - **More than one monitor.** Extend a workspace across windows, or open separate ones, and drag players between them.
-- **Saved layouts.** Keep an arrangement, including where each video was up to and which window it was in.
+- **Saved workspaces.** Keep an arrangement, including where each video was up to and which window it was in.
 - **Playlists, tags, favorites and watched marks.** A playlist can mix videos, audio and photos.
 - **Downloads.** Save a copy to your computer using [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org), which the app offers to fetch the first time.
 - **Clips.** Cut a piece out of a downloaded video or audio file. It gets its own card and file.
