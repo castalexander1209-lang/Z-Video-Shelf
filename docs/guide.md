@@ -38,6 +38,7 @@ Players show only their picture. Point at one to see its title and controls.
 | Play or pause by keyboard | Space. It works on the video under the mouse, or on all of them when the mouse isn't on one |
 | Move by keyboard | Select the player. Arrow keys move, and Shift with the arrow keys resizes |
 | Change speed, repeat, make a clip, use a frame | **⋯** on the player |
+| Tone down a video whose colors are too strong | **⋯ > Color**. It is remembered for that video |
 | Repeat every video | **Settings > Repeat videos when they finish**. **⋯** on a player still decides for that one |
 | Play or pause everything | **Play all / Pause all** |
 | Mute or unmute everything | **Mute all / Unmute all**. Each video keeps its own volume |

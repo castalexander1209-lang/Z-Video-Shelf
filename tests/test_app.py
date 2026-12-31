@@ -198,6 +198,14 @@ class Monitors(unittest.TestCase):
         self.assertEqual(z.share_monitors([(3000, 700), (900, 500)], [self.LEFT]), [self.LEFT, self.LEFT])
         self.assertEqual(z.share_monitors([], both), [])
 
+    def test_card_colors(self):
+        self.assertFalse(z.card_colors())
+        self.addCleanup(z.db["settings"].pop, "cardColors", None)
+        z.do_settings({"cardColors": True})
+        self.assertTrue(z.card_colors())
+        z.do_settings({"cardColors": False})
+        self.assertFalse(z.card_colors())
+
     def test_choices_are_kept_for_each_tab(self):
         self.addCleanup(z.db["settings"].pop, "view", None)
         z.do_settings({"view": {"off": ["gif"], "offs": {"fav": ["audio", "other"], "new": [], "clips": "x"}}})

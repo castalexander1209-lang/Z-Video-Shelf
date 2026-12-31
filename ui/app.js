@@ -27,7 +27,7 @@ async function refresh() {
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
   document.querySelectorAll('[data-job]').forEach(e => { const j = S.jobs[e.dataset.job]; if (j && j.state === 'running') e.textContent = working(e.dataset.job, j) });
   if ($('setDlg').open) { drawTools(); drawPhone() } makePictures();
-  everyPanel().forEach(p => { const m = p.screen.querySelector('video'), v = item(p.ref.slice(2)); if (m && v) m.loop = loops(p, v) });
+  everyPanel().forEach(p => { tone(p); const m = p.screen.querySelector('video'), v = item(p.ref.slice(2)); if (m && v) m.loop = loops(p, v) });
   if (S.tools.busy || S.phone?.busy || jobs.some(j => j.state !== 'error') || S.items.some(v => v.status === 'pending'))
     timer = setTimeout(() => refresh().catch(e => toast(e.message)), 1000);
 }
@@ -856,6 +856,9 @@ function controlAll(go) {
 }
 
 function step(p, by) { const n = p.i + by; if (!p.queue || p.dead || n < 0 || n >= p.queue.length) return; p.i = n; p.ref = p.queue[n]; thing(p.ref) ? show(p) : step(p, by) }
+/* A video whose own colors are too strong can be shown with less. It is kept with the video. */
+function tone(p) { const c = item(p.ref.slice(2))?.color ?? 100; p.el.classList.toggle('toned', c !== 100); p.el.style.setProperty('--color', c + '%') }
+const COLORS = [120, 100, 90, 80, 70, 60, 50, 40, 0];
 /* Whether a player repeats: what was chosen on it, or else the setting. A list being played in order moves on instead. */
 const loops = (p, v) => p.loop ?? (!!v && (!p.queue || !!p.solo) && (v.kind === 'gif' || !!S.settings.loop && v.kind !== 'audio'));
 const sawAll = v => { if (v && !item(v.id)?.watched) act('update', { id: v.id, watched: true }) };
@@ -875,6 +878,7 @@ function panelMenu(anchor, p, t) {
     t.v && !t.v.image && ['Make a clip…', () => openClipper(p)],
     m && [m.loop ? 'Stop repeating' : 'Repeat', () => { p.loop = m.loop = !m.loop }],
     m && ['Speed: ' + m.playbackRate + '×', () => menu(anchor, ['Speed', ...[.25, .5, .75, 1, 1.25, 1.5, 2].map(s => [s + '×', () => { m.playbackRate = s }])])],
+    t.v && t.v.kind !== 'audio' && ['Color: ' + (item(t.v.id)?.color ?? 100) + '%', () => menu(anchor, ['Color of this video', ...COLORS.map(c => [c ? c + '%' + (c === 100 ? ' (as it is)' : '') : 'Black and white', () => act('update', { id: t.v.id, color: c })])])],
     t.v && t.v.url && !t.v.hasFile && p.el.classList.contains('embed') && ['Switch to the app’s player', () => switchPlayer(p)],
     m && m.src.includes('/stream/') && ['Switch to the site’s player', () => { p.force = 'site'; show(p) }],
     p.solo ? ['Open in the workspace', () => { const x = alone(p); closeHere(); go('work'); addPanel(x.ref, { ...x, queue: undefined, i: 0 }) }] : ['Move to another window…', () => sendMenu(anchor, p)],
@@ -896,6 +900,7 @@ function mediaControls(p, m) {
 async function show(p) {
   clearTimeout(p.timer); const t = thing(p.ref), turn = p.turn = (p.turn || 0) + 1; if (!t) return;
   if (clipper?.p === p) closeClipper();
+  tone(p);
   p.el.setAttribute('aria-label', t.title); p.at = undefined; p.el.classList.remove('live', 'embed'); p.soundSet = false; clearTimeout(p.check);
   const at = p.want = p.time, still = p.paused; p.on = still ? false : undefined; p.el.classList.remove('on'); labelPlay(); p.time = 0; p.paused = false;
   const title = el('b', '', (p.queue && !p.solo ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title), more = btn('⋯', () => panelMenu(more, p, t), '', 'More'); title.title = t.title;
@@ -1308,7 +1313,7 @@ function openSettings() {
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
   const fits = el('input'); fits.type = 'number'; fits.min = 1; fits.max = 999; fits.className = 'number'; fits.value = S.settings.fits || 6; fits.setAttribute('aria-label', 'Number of Autofit arrangements');
   fits.onchange = () => { const n = Math.min(999, Math.max(1, Math.round(+fits.value) || 6)); fits.value = n; act('settings', { fits: n }) };
-  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish', cardColors: 'Let the graphics card change video colors' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -1325,6 +1330,8 @@ function openSettings() {
     el('h3', '', 'Library'), line('Show every item at once, without “Show more”', choice('showAll', [['off', 'Off'], ['on', 'On']], S.settings.showAll ? 'on' : 'off', v => v === 'on')), el('p', '', 'With thousands of items, scrolling and opening sections may get slower.'),
     el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
     line('Repeat videos when they finish', choice('loop', [['on', 'On'], ['off', 'Off']], S.settings.loop ? 'on' : 'off', v => v === 'on')),
+    line('Let the graphics card change video colors', choice('cardColors', [['on', 'On'], ['off', 'Off']], S.settings.cardColors ? 'on' : 'off', v => v === 'on')),
+    el('p', '', 'Off keeps colors true: no HDR or video enhancement from the card. A change here takes effect once all of the app’s windows are closed and it is opened again.'),
     line('Number of Autofit arrangements', fits),
     line('Double-click a video to fill the workspace', choice('dblclick', [['on', 'On'], ['off', 'Off']], S.settings.dblclick === false ? 'off' : 'on', v => v === 'on')),
     line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),

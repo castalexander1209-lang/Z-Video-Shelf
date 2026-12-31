@@ -176,3 +176,4 @@ dialog p{margin:8px 0 14px;color:var(--dim);font-size:14.5px;overflow-wrap:anywh
 .tabs{display:flex;flex-wrap:wrap;gap:4px;flex:1 0 100%;border-bottom:1px solid var(--line)}.tabs button{border:0;background:none;border-radius:8px 8px 0 0;padding:8px 14px;border-bottom:3px solid transparent}.tabs button span{color:var(--dim);margin-left:7px;font-size:13.5px}.tabs button:hover{background:var(--line)}.tabs button[aria-pressed=true]{border-bottom-color:var(--go);font-weight:600}
 #fullAsk{position:fixed;inset:0;z-index:50;border:0;background:color-mix(in srgb,var(--bg) 82%,transparent);color:var(--ink);font-size:24px;font-weight:600}#fullAsk[hidden]{display:none}
 input.number{width:96px}
+.toned .screen>video,.toned .screen>iframe,.toned .screen>img{filter:saturate(var(--color))}

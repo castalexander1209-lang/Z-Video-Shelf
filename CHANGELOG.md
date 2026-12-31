@@ -1,5 +1,11 @@
 # What changed
 
+## 1.12.0
+
+- The browser draws every video itself, instead of leaving some to the graphics card, which could make their colors far too strong. **Settings > Let the graphics card change video colors** brings that back. Close all the app's windows once after updating
+- Streaming and downloading take the normal version of a video rather than the HDR one
+- **⋯ > Color** on a player makes the colors of that video weaker or stronger, and remembers it
+
 ## 1.11.0
 
 - **Settings > Number of Autofit arrangements** takes any number up to 999. Beyond the usual ones, Autofit works out more for the videos that are open, those that fill the window best first
