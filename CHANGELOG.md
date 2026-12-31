@@ -1,5 +1,11 @@
 # What changed
 
+## 1.8.0
+
+- Open videos right in the library instead of the workspace, with a switch above the cards. Esc closes the video, the arrow keys go to the next or previous one, and Space plays or pauses
+- X posts get their preview picture and text the same way their videos play
+- A Twitter section in the side menu
+
 ## 1.7.0
 
 - X, Reddit and other sites: the app can use your own sign-in from Firefox, or from a cookies file, for videos that are only shown to people who are signed in. Off unless you turn it on

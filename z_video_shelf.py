@@ -67,7 +67,7 @@ class Problem(Exception):
 
 ITEM = {"url": "", "site": "", "note": "", "title": "", "description": "", "author": "", "thumb": "",
         "status": "ready", "added": 0, "kind": "video", "tags": [], "fav": False, "watched": False,
-        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0}
+        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0, "looked": 0}
 
 
 def load():
@@ -550,6 +550,7 @@ def do_signin(body):
         found_streams.clear()
         again = [v["id"] for v in db["items"] if choice != "off" and not v["thumb"] and v["url"] and site_of(v["url"]) in wants_signin]
         for v in db["items"]:
+            v["looked"] = 0
             if v["id"] in again:
                 v["status"] = "pending"
         save()
@@ -748,7 +749,7 @@ def do_stream(body):
         finding.release()
     try:
         d = json.loads(r.stdout.decode("utf-8", "replace")) or {}
-        d = (d.get("entries") or [d])[0]
+        found = d = (d.get("entries") or [d])[0]
         d = (d.get("requested_downloads") or [d])[0]
         source = d["url"]
         if d.get("acodec") in (None, "none") and "m3u8" in str(d.get("protocol")) and d.get("manifest_url"):
@@ -757,6 +758,7 @@ def do_stream(body):
         lines = [l[6:].strip() for l in r.stderr.decode("utf-8", "replace").splitlines() if l.startswith("ERROR:")]
         raise Problem(friendly_error(url, lines[-1] if lines else "No video was found on that page."))
     headers = {k: v for k, v in (d.get("http_headers") or {}).items() if k.lower() in ("user-agent", "referer", "origin", "accept-language")}
+    keep_details(body.get("id"), found)
     if d.get("cookies"):
         headers["Cookie"] = "; ".join(re.findall(r"(?:^|; )(?!(?:Domain|Path|Expires|Secure|HttpOnly|SameSite)\b)([^=;]+=[^;]*)", d["cookies"]))
     token = uuid.uuid4().hex
@@ -766,6 +768,39 @@ def do_stream(body):
         while len(streams) > 200:
             streams.popitem(last=False)
     return {"type": "media", "src": "/stream/%s/0" % token}
+
+
+def keep_details(vid, found):
+    """While looking for a video, the tool also learns its picture and words. Use them where the card has none."""
+    with lock:
+        v = next((v for v in db["items"] if v["id"] == vid), None)
+        if not v:
+            return
+        if x_id(v["url"]) and v["title"].startswith("Post by @") and found.get("title"):
+            v["title"] = str(found["title"])[:200]
+        for k, f in (("title", "title"), ("description", "description"), ("author", "uploader")):
+            v[k] = v[k] or str(found.get(f) or "")
+        need = not v["thumb"] and found.get("thumbnail")
+        save()
+
+    def picture():
+        try:
+            name = store_thumb(get(found["thumbnail"], 15_000_000)[0])
+        except Exception:
+            return  # the page takes a frame from the video instead
+        with lock:
+            v["thumb"] = v["thumb"] or name
+            save()
+    if need:
+        pool.submit(picture)
+
+
+def do_looked(body):
+    """Remember that a picture was looked for, so that posts without one aren't tried on every start."""
+    with lock:
+        find(body.get("id"))["looked"] = int(time.time())
+        save()
+    return {"ok": True}
 
 
 def friendly_error(url, text):
@@ -1561,6 +1596,8 @@ def do_settings(body):
     with lock:
         if body.get("quality") in (480, 720, 1080, 2160):
             db["settings"]["quality"] = body["quality"]
+        if body.get("open") in ("workspace", "here"):
+            db["settings"]["open"] = body["open"]
         if body.get("drag") in ("picture", "outline"):
             db["settings"]["drag"] = body["drag"]
         if isinstance(body.get("dblclick"), bool):
@@ -1798,7 +1835,7 @@ def do_lock(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "looked": do_looked, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,

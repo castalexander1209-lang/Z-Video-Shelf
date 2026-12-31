@@ -132,6 +132,18 @@ class Players(unittest.TestCase):
         self.assertEqual(stream["urls"][1:], ["https://a.com/v/k.key", "https://a.com/v/seg1.ts", "https://b.com/seg2.ts?x=1"])
 
 
+class Details(unittest.TestCase):
+    def test_what_the_tool_learns_fills_only_gaps(self):
+        v = dict(z.ITEM, id="f" * 32, url="https://x.com/ann/status/123", title="Post by @ann", author="@ann", tags=[])
+        z.db["items"].append(v)
+        self.addCleanup(z.db["items"].remove, v)
+        z.keep_details(v["id"], {"title": "Ann - A fine day", "description": "A fine day", "uploader": "Ann"})
+        self.assertEqual((v["title"], v["description"], v["author"]), ("Ann - A fine day", "A fine day", "@ann"))
+        v["title"] = "My own title"
+        z.keep_details(v["id"], {"title": "Ann - A fine day"})
+        self.assertEqual(v["title"], "My own title")
+
+
 class SignIn(unittest.TestCase):
     X = "https://x.com/ann/status/123"
     COOKIES = "# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t1999999999\tname\tvalue\n"

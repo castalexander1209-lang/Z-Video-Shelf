@@ -31,6 +31,32 @@ async function refresh() {
     timer = setTimeout(() => refresh().catch(e => toast(e.message)), 1000);
 }
 
+/* ---------- opening without the workspace ---------- */
+/* One player over the library. It is a panel like those in the workspace, but on its own and always as large as fits. */
+let quick = null;
+const everyPanel = () => quick ? [...panels, quick] : panels;
+const openItem = (t, list) => t.img ? openViewer(t.ref, list) : S.settings.open === 'here' ? openHere(t.ref, list) : play([t.ref]);
+function openHere(ref, list) {
+  closeHere(); const refs = list.filter(t => !t.img).map(t => t.ref), d = $('quick');
+  const p = quick = { ref, solo: true, queue: refs, i: refs.indexOf(ref), time: 0, paused: false, rate: 1, ratio: 16 / 9, x: .3, y: .3, w: .4, h: .4 };
+  p.el = el('section', 'panel solo'); p.bar = el('div', 'bar'); p.screen = el('div', 'screen'); p.el.append(p.screen, p.bar);
+  p.el.onclick = e => { if (!e.target.closest('button,input,.ctl,.bar,.msg,.xnote')) tap(p) };
+  p.el.onpointerleave = () => { p.el.classList.remove('live'); if (document.activeElement?.tagName === 'IFRAME') d.focus() };
+  d.prepend(p.el); d.showModal(); d.focus(); fitHere(); show(p);
+}
+function closeHere() { const p = quick; if (!p) return; quick = null; clearTimeout(p.timer); clearTimeout(p.check); p.dead = true; if (clipper?.p === p) closeClipper(); p.el.remove(); if ($('quick').open) $('quick').close() }
+function fitHere() {
+  const p = quick; if (!p) return; const W = innerWidth * .94, H = innerHeight * .92, w = p.ratio ? Math.min(W, H * p.ratio) : Math.min(W, 640), h = p.ratio ? w / p.ratio : H;
+  Object.assign(p.el.style, { width: w + 'px', height: h + 'px' }); p.el.classList.toggle('small', w < 330);
+}
+addEventListener('resize', fitHere);
+$('quick').onclose = closeHere; $('quick').onclick = e => { if (e.target === $('quick')) closeHere() };
+$('quick').onkeydown = e => {
+  if (!quick || e.target.matches('input:not([type=range]),textarea,select')) return;
+  if (e.key === ' ' && !e.target.matches('button:focus-visible')) { e.preventDefault(); if (!e.repeat) tap(quick) }
+  if (!e.target.matches('input') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); step(quick, e.key === 'ArrowLeft' ? -1 : 1) }
+};
+
 /* ---------- several windows ---------- */
 /* A workspace can cover several windows, called its screens. Every window shares one library, and players can be
    dragged from one window to another. */
@@ -124,15 +150,17 @@ $('sideBtn').onclick = () => setWide(!$('app').classList.contains('wide'));
 
 /* ---------- small pieces ---------- */
 let toastTimer;
+/* While a dialog is open, the browser ignores clicks on everything outside it, so menus and messages move into it. */
+function bringAlong(e) { const home = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body; if (e.parentNode !== home) { if (e.matches(':popover-open')) e.hidePopover(); home.append(e) } return e }
 function toast(msg, label, fn) {
-  const t = $('toast'), b = t.querySelector('button');
+  const t = bringAlong($('toast')), b = t.querySelector('button');
   t.querySelector('span').textContent = msg; b.hidden = !label; b.textContent = label || '';
   b.onclick = () => { t.hidePopover(); fn() };
   if (t.matches(':popover-open')) t.hidePopover();
   t.showPopover(); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.matches(':popover-open') && t.hidePopover(), label ? 10000 : 5500);
 }
 function menu(anchor, entries) {
-  const m = $('menu'); m.replaceChildren(...entries.filter(Boolean).map(e => {
+  const m = bringAlong($('menu')); m.replaceChildren(...entries.filter(Boolean).map(e => {
     if (typeof e === 'string') return el('p', '', e);
     const b = btn(e[0], () => { m.hidePopover(); e[1]() }, ''); b.setAttribute('role', 'menuitem'); return b }));
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor;
@@ -173,8 +201,9 @@ function thing(ref) {
 }
 const photoThing = p => ({ ref: 'p:' + p.id, p, title: p.name, pic: smallPhoto(p), img: '/photo/' + p.id + '?' + p.when });
 const smallPhoto = p => (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when;
+const onX = v => /(^|\.)(x|twitter)\.com$/.test(v.site);
 const KINDS = [['video', 'Videos'], ['gif', 'GIFs'], ['audio', 'Audio'], ['photo', 'Photos']];
-const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'],
+const VIEWS = [['all', 'All', () => true], ['vid', 'Videos', v => v.kind === 'video'], ['gif', 'GIFs', v => v.kind === 'gif'], ['audio', 'Audio', v => v.kind === 'audio'], ['photos', 'Photos', v => v.kind === 'photo'], ['x', 'Twitter', v => onX(v)],
   ['fav', 'Favorites', v => v.fav], ['new', 'Not watched', v => !v.watched && !v.clipOf && !v.image], ['clips', 'Clips', v => v.clipOf], ['dl', 'Downloaded', v => v.hasFile && !v.clipOf && !v.linked]];
 /* Pictures from the chosen folders are listed by what they are too. */
 const isGif = p => /\.gif$/i.test(p.name);
@@ -319,14 +348,14 @@ function fullMenu(t, pl) {
     v && canGet(v) && ['Download', () => download(v)], ...cardMenu(t, pl)].filter(Boolean);
 }
 function pictureTile(t, pl, list) {
-  const c = el('article', 'card' + (picked.has(t.ref) ? ' sel' : '')), start = tapped(t.ref, () => t.img ? openViewer(t.ref, list) : play([t.ref]));
+  const c = el('article', 'card' + (picked.has(t.ref) ? ' sel' : '')), start = tapped(t.ref, () => openItem(t, list));
   const pic = btn('', start, 'pic', t.title); if (t.pic) pic.append(picture(t.pic)); else { pic.classList.add('none'); pic.textContent = t.title }
   if (selecting) pic.setAttribute('aria-pressed', picked.has(t.ref));
   const more = btn('⋯', () => menu(more, fullMenu(t, pl)), '', 'More'), over = el('div', 'over'); over.append(el('b', '', t.title), more);
   c.append(pic, over); c.oncontextmenu = e => { e.preventDefault(); menu({ left: e.clientX, top: e.clientY, bottom: e.clientY }, fullMenu(t, pl)) }; makeDraggable(c, t, pl); return c;
 }
 function nameRow(t, pl, list) {
-  const c = el('div', 'name' + (picked.has(t.ref) ? ' sel' : '')), a = btn(t.title, tapped(t.ref, () => t.img ? openViewer(t.ref, list) : play([t.ref])), ''), more = btn('⋯', () => menu(more, fullMenu(t, pl)), 'more', 'More for ' + t.title);
+  const c = el('div', 'name' + (picked.has(t.ref) ? ' sel' : '')), a = btn(t.title, tapped(t.ref, () => openItem(t, list)), ''), more = btn('⋯', () => menu(more, fullMenu(t, pl)), 'more', 'More for ' + t.title);
   a.title = t.title; if (selecting) a.setAttribute('aria-pressed', picked.has(t.ref));
   c.append(a, more); c.oncontextmenu = e => { e.preventDefault(); menu({ left: e.clientX, top: e.clientY, bottom: e.clientY }, fullMenu(t, pl)) }; makeDraggable(c, t, pl); return c;
 }
@@ -342,6 +371,10 @@ function drawViewBar(hidden) {
   if (photo || look.mode !== 'names') { const l = el('label', '', 'Size'), i = el('input'); i.type = 'range'; i.min = 90; i.max = 640; i.step = 10; i.value = look.size;
     i.oninput = () => { $('grid').style.setProperty('--size', gridSize(i.value)); setLook({ size: +i.value }, true) }; i.onchange = () => { i.blur(); drawGrid() }; l.append(i); parts.push(l) }
   if (!photo) { const l = el('label'), i = el('input'); i.type = 'checkbox'; i.checked = look.hide; i.onchange = () => setLook({ hide: i.checked }); l.append(i, 'Hide items without a picture' + (hidden ? ` (${hidden} hidden)` : '')); parts.push(l) }
+  if (!photo) {
+    const l = el('div', 'openin'), s = el('div', 'seg'); l.setAttribute('role', 'group'); l.setAttribute('aria-label', 'Open videos in'); l.append('Open videos', s);
+    [['workspace', 'In the workspace'], ['here', 'Here']].forEach(([k, n]) => { const b = btn(n, () => act('settings', { open: k }).then(drawGrid), ''); b.setAttribute('aria-pressed', (S.settings.open || 'workspace') === k); s.append(b) }); parts.push(l);
+  }
   if (view === 'all') {
     const g = el('div', 'kinds'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', 'Show'); g.append(el('span', '', 'Show'));
     KINDS.forEach(([k, name]) => { const on = !look.off.includes(k), b = btn(name, () => setLook({ off: on ? [...look.off, k] : look.off.filter(x => x !== k) }), ''); b.setAttribute('aria-pressed', on); g.append(b) }); parts.push(g);
@@ -350,7 +383,7 @@ function drawViewBar(hidden) {
 }
 function card(t, pl, list) {
   const v = t.v, c = el('article', 'card' + (picked.has(t.ref) ? ' sel' : ''));
-  const start = tapped(t.ref, () => t.img ? openViewer(t.ref, list) : play([t.ref]));
+  const start = tapped(t.ref, () => openItem(t, list));
   const pic = btn('', start, 'pic'); pic.tabIndex = -1; pic.setAttribute('aria-hidden', 'true');
   if (t.pic) pic.append(picture(t.pic)); else pic.textContent = v && v.status === 'pending' ? 'Getting preview…' : v ? v.site : '';
   const badge = v ? [{ audio: 'Audio', photo: 'Photo', gif: 'GIF' }[v.kind], v.clipOf ? 'Clip ' + clock(v.end - v.start) : v.hasFile && v.url && 'Downloaded', v.watched && 'Watched'].filter(Boolean).join(' · ') : isGif(t.p) ? 'GIF' : 'Photo';
@@ -384,7 +417,9 @@ function card(t, pl, list) {
 function cardMenu(t, pl) {
   const v = t.v, move = by => { const r = [...pl.refs], i = r.indexOf(t.ref), n = i + by; if (n < 0 || n >= r.length) return; r.splice(i, 1); r.splice(n, 0, t.ref); act('playlist', { id: pl.id, refs: r }) };
   return [...otherWindows().map(([id, w]) => ['Open in ' + workName(w), () => { tell('open', { to: id, panels: [{ ref: t.ref }] }); toast('Opened in ' + workName(w)) }]),
+    !t.img && (S.settings.open === 'here' ? ['Open in the workspace', () => play([t.ref])] : ['Open here', () => openHere(t.ref, [t])]),
     ['Open in a new window', () => newWindow([{ ref: t.ref }])],
+    v && v.url && !v.thumb && ['Look for a picture again', () => findPicture(v)],
     ['Add to playlist…', () => choosePlaylist([t.ref])],
     pl && ['Move earlier', () => move(-1)], pl && ['Move later', () => move(1)],
     pl && ['Remove from this playlist', () => act('playlist', { id: pl.id, refs: pl.refs.filter(r => r !== t.ref) })],
@@ -401,7 +436,7 @@ async function removeItem(v) {
   if (await act('delete', { id: v.id, file })) toast(v.linked ? 'Removed. Your file is still where it was.' : 'Removed', 'Undo', () => act('restore', { id: v.id }));
 }
 /* Windows can't delete a file while it is playing. */
-function freeFile(id, heard) { if (!heard) tell('free', { id }); panels.filter(p => p.ref === 'v:' + id).forEach(p => { const m = p.screen.querySelector('video'); if (m) { m.pause(); m.removeAttribute('src'); m.load() } closePanel(p) }) }
+function freeFile(id, heard) { if (!heard) tell('free', { id }); everyPanel().filter(p => p.ref === 'v:' + id).forEach(p => { const m = p.screen.querySelector('video'); if (m) { m.pause(); m.removeAttribute('src'); m.load() } closePanel(p) }) }
 
 /* ---------- selecting several ---------- */
 function setSelecting(on) { selecting = on; if (!on) picked.clear(); $('selBtn').setAttribute('aria-pressed', on); $('selBtn').textContent = on ? 'Done' : 'Select' }
@@ -437,7 +472,7 @@ function boxOf(p) {
 function place(p) { if (!stage.clientWidth) return; const b = boxOf(p); Object.assign(p.el.style, { left: b.l + 'px', top: b.t + 'px', width: b.w + 'px', height: b.h + 'px' }); p.el.classList.toggle('small', b.w < 330) }
 function setBox(p, b) { const W = stage.clientWidth, H = stage.clientHeight; Object.assign(p, { x: b.l / W, y: b.t / H, w: b.w / W, h: b.h / H }); place(p) }
 /* ratio is width divided by height; null lets the panel be any shape. */
-function setRatio(p, ratio) { if (p.dead || ratio === p.ratio || (ratio !== null && !(ratio > 0 && isFinite(ratio)))) return; p.ratio = ratio; arranged ? place(p) : tile() }
+function setRatio(p, ratio) { if (p.dead || ratio === p.ratio || (ratio !== null && !(ratio > 0 && isFinite(ratio)))) return; p.ratio = ratio; if (p.solo) return fitHere(); arranged ? place(p) : tile() }
 const raise = p => { p.el.style.zIndex = ++topZ };
 new ResizeObserver(() => arranged ? panels.forEach(place) : tile()).observe(stage);
 
@@ -481,7 +516,7 @@ function loadPanels(list) {
   drawTop(); drawSide(); if (gone) toast(gone + (gone === 1 ? ' item is' : ' items are') + ' no longer in your library.');
 }
 function closePanel(p) {
-  if (p.dead) return; clearTimeout(p.timer); clearTimeout(p.check); p.dead = true; if (clipper?.p === p) closeClipper();
+  if (p.dead) return; if (p.solo) return closeHere(); clearTimeout(p.timer); clearTimeout(p.check); p.dead = true; if (clipper?.p === p) closeClipper();
   p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
 }
 function fill(p) { p.max = !p.max; raise(p); place(p) }
@@ -680,7 +715,7 @@ function controlAll(go) {
 }
 
 function step(p, by) { const n = p.i + by; if (!p.queue || p.dead || n < 0 || n >= p.queue.length) return; p.i = n; p.ref = p.queue[n]; thing(p.ref) ? show(p) : step(p, by) }
-function ended(p, v) { if (v && !v.watched) act('update', { id: v.id, watched: true }); step(p, 1) }
+function ended(p, v) { if (v && !v.watched) act('update', { id: v.id, watched: true }); if (!p.solo) step(p, 1) }
 
 function panelMenu(anchor, p, t) {
   const m = p.screen.querySelector('video');
@@ -690,7 +725,7 @@ function panelMenu(anchor, p, t) {
     m && ['Speed: ' + m.playbackRate + '×', () => menu(anchor, ['Speed', ...[.25, .5, .75, 1, 1.25, 1.5, 2].map(s => [s + '×', () => { m.playbackRate = s }])])],
     t.v && t.v.url && !t.v.hasFile && p.el.classList.contains('embed') && ['Switch to the app’s player', () => switchPlayer(p)],
     m && m.src.includes('/stream/') && ['Switch to the site’s player', () => { p.force = 'site'; show(p) }],
-    ['Move to another window…', () => sendMenu(anchor, p)],
+    p.solo ? ['Open in the workspace', () => { const x = alone(p); closeHere(); go('work'); addPanel(x.ref, { ...x, queue: undefined, i: 0 }) }] : ['Move to another window…', () => sendMenu(anchor, p)],
     ['Full screen', () => p.el.requestFullscreen().catch(() => toast('Full screen isn’t available here.'))],
     t.v && t.v.url && ['Open the website', () => window.open(t.v.url, '_blank', 'noopener')]]);
 }
@@ -711,14 +746,14 @@ async function show(p) {
   if (clipper?.p === p) closeClipper();
   p.el.setAttribute('aria-label', t.title); p.at = undefined; p.el.classList.remove('live', 'embed'); p.soundSet = false; clearTimeout(p.check);
   const at = p.want = p.time, still = p.paused; p.on = still ? false : undefined; p.el.classList.remove('on'); labelPlay(); p.time = 0; p.paused = false;
-  const title = el('b', '', (p.queue ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title), more = btn('⋯', () => panelMenu(more, p, t), '', 'More'); title.title = t.title;
-  p.bar.replaceChildren(title, ...(p.queue ? [btn('‹', () => step(p, -1), '', 'Previous'), btn('›', () => step(p, 1), '', 'Next')] : []), more, btn('⤢', () => fill(p), '', 'Fill the workspace'), btn('✕', () => closePanel(p), '', 'Close'));
+  const title = el('b', '', (p.queue && !p.solo ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title), more = btn('⋯', () => panelMenu(more, p, t), '', 'More'); title.title = t.title;
+  p.bar.replaceChildren(title, ...(p.queue && p.queue.length > 1 ? [btn('‹', () => step(p, -1), '', 'Previous'), btn('›', () => step(p, 1), '', 'Next')] : []), more, p.solo ? btn('⤢', () => p.el.requestFullscreen().catch(() => { }), '', 'Full screen') : btn('⤢', () => fill(p), '', 'Fill the workspace'), btn('✕', () => closePanel(p), '', p.solo ? 'Close (Esc)' : 'Close'));
   const local = src => {
     const m = el('video'); m.autoplay = !still; m.playsInline = true; if (t.pic) m.poster = t.pic;
     // An old player can still report in after it was replaced; it must not speak for the new one.
     const current = () => p.el.contains(m); m.onplay = () => { m.dataset.began = 1; if (current()) setOn(p, true) }; m.onpause = () => current() && setOn(p, false);
     if (p.sound) { m.volume = p.sound.volume; m.muted = p.sound.muted } m.onvolumechange = () => { p.sound = { volume: m.volume, muted: m.muted }; if (current()) labelPlay() };
-    p.loop ??= t.v.kind === 'gif' && !p.queue; m.loop = p.loop; m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
+    p.loop ??= t.v.kind === 'gif' && (!p.queue || p.solo); m.loop = p.loop; m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
     m.onended = () => ended(p, t.v); m.onerror = () => {
       if (!m.getAttribute('src')) return; if (!src.startsWith('/stream/')) return message(p, t, 'This file won’t play here.');
       // Addresses of streamed videos run out after a while. Ask for a new one, once.
@@ -766,9 +801,9 @@ async function show(p) {
   if (src.hostname === 'embed.reddit.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? ' + (why || 'Reddit hides some posts from people who aren’t signed in.')) }, 6000);
 }
 addEventListener('message', e => {
-  if (e.origin === 'https://platform.twitter.com' && /rendered|resize/.test(JSON.stringify(e.data))) { const p = panels.find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (p && !/signed in|sign-in/.test(p.why || '')) { clearTimeout(p.timer); p.screen.querySelector('.xnote')?.remove() } return }
+  if (e.origin === 'https://platform.twitter.com' && /rendered|resize/.test(JSON.stringify(e.data))) { const p = everyPanel().find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (p && !/signed in|sign-in/.test(p.why || '')) { clearTimeout(p.timer); p.screen.querySelector('.xnote')?.remove() } return }
   if (e.origin !== YT && e.origin !== VIMEO) return;
-  const p = panels.find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (!p) return;
+  const p = everyPanel().find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (!p) return;
   let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data } catch { return }
   if (e.origin === VIMEO) {
     if (d.event === 'ready') { if (p.sound) e.source.postMessage(JSON.stringify({ method: 'setVolume', value: p.sound.muted ? 0 : p.sound.volume }), VIMEO); ['play', 'pause', 'timeupdate', 'ended', 'volumechange'].forEach(value => e.source.postMessage(JSON.stringify({ method: 'addEventListener', value }), VIMEO)); ['getVideoWidth', 'getVideoHeight'].forEach(method => e.source.postMessage(JSON.stringify({ method }), VIMEO)) }
@@ -834,7 +869,7 @@ function openClipper(p) {
   form.onsubmit = async e => { e.preventDefault(); const r = range(); if (!r) return; save.disabled = true;
     try { await api('clip', { id: v.id, start: r[0], end: r[1], title: name.value }); await refresh(); tell('changed'); toast('Making your clip', 'Show clips', () => go('clips')); name.value = nextName() }
     catch (x) { err.textContent = x.message } save.disabled = false };
-  stage.append(form);
+  (p.solo ? $('quick') : stage).append(form);
 }
 
 /* ---------- layouts ---------- */
@@ -965,18 +1000,34 @@ async function makePictures() {
   try {
     for (;;) {
       const v = S.items.find(v => v.hasFile && !v.thumb && v.kind !== 'audio' && !S.jobs[v.id] && !tried.has(v.id)); if (!v) break; tried.add(v.id);
-      const frame = await firstFrame(v).catch(() => null); if (frame) await api('update', { id: v.id, frame }).then(() => refresh()).then(() => tell('changed'));
+      const frame = await firstFrame(v, '/media/' + v.id).catch(() => null); if (frame) await api('update', { id: v.id, frame }).then(() => refresh()).then(() => tell('changed'));
+    }
+    // X shows pictures only through the download tool, by the same way its videos play. One post at a time, each at most weekly.
+    while (S.tools.ready && !S.tools.busy) {
+      const v = S.items.find(v => onX(v) && !v.hasFile && !v.thumb && v.status !== 'pending' && !tried.has(v.id) && Date.now() / 1000 - (v.looked || 0) > 604800); if (!v) break;
+      await findPicture(v, true);
     }
   } catch { } making = false;
 }
-function firstFrame(v) {
+async function findPicture(v, quiet) {
+  tried.add(v.id); if (!S.tools.ready) return quiet || toast('This needs the download tools. You can get them in Settings.');
+  if (!quiet) toast('Looking for a picture…'); let why = '';
+  try {
+    const r = await api('stream', { id: v.id }); await new Promise(x => setTimeout(x, 2500)); await refresh(); // the site's own picture may arrive by itself
+    if (!item(v.id)?.thumb) { const frame = await firstFrame(v, r.src).catch(() => null); if (frame && !item(v.id)?.thumb) { await api('update', { id: v.id, frame }); await refresh() } }
+    tell('changed');
+  } catch (e) { why = e.message }
+  if (!item(v.id)?.thumb) await api('looked', { id: v.id }).catch(() => { });
+  if (!quiet) toast(item(v.id)?.thumb ? 'Picture added' : why || 'No picture could be found.');
+}
+function firstFrame(v, src) {
   return new Promise((done, fail) => {
-    const photo = v.image, m = photo ? new Image() : el('video'), stop = setTimeout(() => { m.src = ''; fail() }, 15000);
+    const photo = v.image, m = photo ? new Image() : el('video'), stop = setTimeout(() => { m.src = ''; fail() }, 25000);
     const shoot = (w, h) => { clearTimeout(stop); if (!w) return fail(); const k = Math.min(1, 960 / Math.max(w, h)), c = el('canvas'); c.width = w * k; c.height = h * k; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(m, 0, 0, c.width, c.height); done(c.toDataURL('image/jpeg', .85).split(',')[1]); if (!photo) { m.removeAttribute('src'); m.load() } };
     m.onerror = () => { clearTimeout(stop); fail() };
     if (photo) m.onload = () => shoot(m.naturalWidth, m.naturalHeight);
     else { m.muted = true; m.preload = 'auto'; m.onloadeddata = () => { m.onloadeddata = null; m.onseeked = () => shoot(m.videoWidth, m.videoHeight); m.currentTime = Math.min(5, (m.duration || 10) * .1) } }
-    m.src = '/media/' + v.id;
+    if (!photo) m.crossOrigin = 'use-credentials'; m.src = photo ? src : through(src);
   });
 }
 $('fileBtn').onclick = () => $('file').click();
