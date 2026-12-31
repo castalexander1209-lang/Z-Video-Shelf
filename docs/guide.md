@@ -13,7 +13,8 @@ If a card has no picture or title, choose **Try again**, or fill it in with **Ed
 ## Finding and organizing
 
 - **Details, Pictures or Names** changes how much each item shows. The slider changes the size. In every view, right-click an item for its menu.
-- **Videos, GIFs, Audio and Photos** each have a section in the side menu. In **All**, the **Show** buttons turn each type on or off.
+- **Videos, GIFs, Audio and Photos** each have a section in the side menu. In **All**, **Sources**, **Favorites**, playlists and other mixed sections, the **Show** buttons turn each type on or off. Each section remembers its own.
+- **Sources** has a tab for every site in your library, with the biggest first, and one for files from this computer.
 - **GIFs** are .gif pictures and links from GIF sites. Many sites, such as X and Reddit, post GIFs as short videos that can't be told apart. To move those, use **Edit > Type**, or **Select** and **Set type** for several.
 - **Open videos: In the workspace / Here** chooses what clicking an item does. **Here** plays it over the library. Esc or a click outside closes it, the left and right arrow keys move through the list, and Space plays or pauses.
 - **Hide items without a picture** leaves out links that no longer work, and anything else that has no preview.
@@ -40,7 +41,7 @@ Players show only their picture. Point at one to see its title and controls.
 | Play or pause everything | **Play all / Pause all** |
 | Mute or unmute everything | **Mute all / Unmute all**. Each video keeps its own volume |
 | Rewind or forward everything | Drag the slider at the top left or right. Every video moves by the same amount, up to five minutes |
-| Line everything up again | **More > Tidy up** |
+| Fit everything to the window | **Autofit**. Click it again for up to six arrangements, such as one large video with the rest beside it. The large one is the player you used last |
 | Hide everything but the videos | **Full screen**. Touch the top edge with the mouse for the options, or press Esc to leave |
 
 **Players from websites** use the mouse themselves, so moving them takes one extra step. Drag the picture to move it, or click once to use the site's player. It can be dragged again after the mouse leaves it.
@@ -63,7 +64,7 @@ Drag a player past the edge of one window and drop it in another. A still pictur
 
 ### Saved workspaces
 
-**Save** keeps which players are open, where they are, in which window, the point each one is at, and its volume, speed and repeat. Saved workspaces are listed in the side menu; click one to open it, along with any extra windows it needs. Point at one and choose **⋯** to open it in a new window, rename it, replace it with what is open now, or delete it.
+**Save** keeps which players are open, where they are, in which window, the point each one is at, and its volume, speed and repeat. Saved workspaces are listed in the side menu; click one to open it, along with any extra windows it needs. Point at one and choose **⋯** to open all its windows in full screen, each on the monitor it was saved on, or to open it in a new window, rename it, replace it with what is open now, or delete it.
 
 ## Playlists that play in order
 

@@ -187,6 +187,23 @@ class Reopening(unittest.TestCase):
         self.assertIn("a phone", z.sessions)
 
 
+class Monitors(unittest.TestCase):
+    LEFT, RIGHT = (0, 0, 1920, 1080), (1920, 0, 4480, 1440)
+
+    def test_each_window_goes_to_its_own(self):
+        both = [self.LEFT, self.RIGHT]
+        self.assertEqual(z.share_monitors([(3000, 700), (900, 500)], both), [self.RIGHT, self.LEFT])
+        # Both seem to be on the left one: the one further right moves over.
+        self.assertEqual(z.share_monitors([(1700, 500), (600, 500)], both), [self.RIGHT, self.LEFT])
+        self.assertEqual(z.share_monitors([(3000, 700), (900, 500)], [self.LEFT]), [self.LEFT, self.LEFT])
+        self.assertEqual(z.share_monitors([], both), [])
+
+    def test_choices_are_kept_for_each_tab(self):
+        self.addCleanup(z.db["settings"].pop, "view", None)
+        z.do_settings({"view": {"off": ["gif"], "offs": {"fav": ["audio", "other"], "new": [], "clips": "x"}}})
+        self.assertEqual((z.db["settings"]["view"]["off"], z.db["settings"]["view"]["offs"]), (["gif"], {"fav": ["audio"]}))
+
+
 class PhoneRules(unittest.TestCase):
     """What gets in through the private address, and what it may do."""
 
@@ -216,7 +233,7 @@ class PhoneRules(unittest.TestCase):
 
     def test_no_control_of_the_computer(self):
         for name in ("pick", "pick-files", "add-paths", "add-folder", "tools", "signin", "players", "settings", "update-app", "phone",
-                     "password", "quit", "import", "window", "open-downloads", "startup", "setup", "opening"):
+                     "password", "quit", "import", "window", "open-downloads", "startup", "setup", "opening", "spread"):
             self.assertNotIn(name, z.PHONE_MAY)
         self.assertTrue(z.PHONE_MAY <= {n[5:] for n in z.ACTIONS})
 

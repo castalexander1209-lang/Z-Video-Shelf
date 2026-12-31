@@ -1,5 +1,12 @@
 # What changed
 
+## 1.10.0
+
+- Saved workspaces can open with all their windows in full screen, each on its own monitor. **Windows > All windows full screen** does the same for what is open now
+- **Autofit** arranges everything in a window as well as it fits. Click it again for other arrangements
+- One **Sources** section with a tab for each site, in place of separate Twitter and Reddit sections
+- The buttons that show or hide videos, GIFs, audio and photos are in every mixed section, and each section remembers its own choice
+
 ## 1.9.2
 
 - The password is asked for every time the app is reopened, even if it was still running in the background for a phone or a download

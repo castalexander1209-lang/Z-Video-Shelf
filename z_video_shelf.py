@@ -12,6 +12,7 @@ import hmac
 import html
 import html.parser
 import io
+import itertools
 import json
 import mimetypes
 import os
@@ -1655,7 +1656,8 @@ def do_layout(body):
             panels[-1]["loop"] = bool(p.get("loop"))
             panels[-1]["rate"] = min(max(float(p.get("rate") or 1), 0.25), 4)
     # One entry for each window the layout covers: where it was on the desktop.
-    screens = [{k: float(s[k]) for k in "xywh"} for s in body.get("screens", [])[:8]]
+    # cx and cy are its middle in real pixels, which tells which monitor it was on.
+    screens = [{k: float(s[k]) for k in ("x", "y", "w", "h", "cx", "cy") if k in "xywh" or s.get(k) is not None} for s in body.get("screens", [])[:8]]
     if not panels:
         raise Problem("There is nothing in the workspace to save.")
     with lock:
@@ -1706,9 +1708,13 @@ def do_settings(body):
             db["settings"]["player"] = body["player"]
         if isinstance(body.get("view"), dict):
             view = body["view"]
+            offs = view.get("offs") if isinstance(view.get("offs"), dict) else {}
             db["settings"]["view"] = {"mode": view.get("mode") if view.get("mode") in ("details", "pictures", "names") else "details",
                                       "size": min(max(int(view.get("size") or 260), 90), 640), "hide": bool(view.get("hide")),
-                                      "off": [k for k in ("video", "gif", "audio", "photo") if k in (view.get("off") or [])]}
+                                      "off": [k for k in ("video", "gif", "audio", "photo") if k in (view.get("off") or [])],
+                                      # The same choice for the other tabs, by tab.
+                                      "offs": {str(name)[:100]: [k for k in ("video", "gif", "audio", "photo") if k in off]
+                                               for name, off in list(offs.items())[:300] if isinstance(off, list) and off}}
         if "theme" in body:
             t = body["theme"]
             if t is not None:
@@ -2085,7 +2091,7 @@ def do_opening(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login, "/api/opening": do_opening}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "signin-check": do_signin_check, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "signin-check": do_signin_check, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "spread": lambda body: do_spread(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
@@ -2456,6 +2462,19 @@ def already_running(port):
 
 
 APP_ID = "ZVideoShelf.App"
+def share_monitors(points, monitors):
+    """Which monitor each window goes on: the nearest, but each its own while there are enough."""
+    if not monitors or not points:
+        return []
+
+    def far(p, m):
+        return ((p[0] - (m[0] + m[2]) / 2) ** 2 + (p[1] - (m[1] + m[3]) / 2) ** 2) ** 0.5
+
+    if len(points) > min(len(monitors), 6):
+        return [min(monitors, key=lambda m: far(p, m)) for p in points]
+    return list(min(itertools.permutations(monitors[:6], len(points)), key=lambda ms: sum(map(far, points, ms))))
+
+
 WINDOW_TITLE = re.compile(r"(?:Workspace \d+(?:, screen \d+)? - )?Z Video Shelf")
 
 
@@ -2551,6 +2570,71 @@ class Taskbar:
             if before:
                 user.SetThreadDpiAwarenessContext(c.c_void_p(before))
 
+    def monitors(self):
+        """Every monitor's place in real pixels: left, top, right, bottom."""
+        c, w, found = self.c, self.w, []
+        each = c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+
+        def look(_, __, r, ___):
+            found.append((r[0].left, r[0].top, r[0].right, r[0].bottom))
+            return True
+
+        self.user.EnumDisplayMonitors.argtypes = [w.HDC, c.c_void_p, each, w.LPARAM]
+        self.user.EnumDisplayMonitors(None, None, each(look), 0)
+        return found
+
+    def spread(self, wanted):
+        """Put windows on the monitors they belong to. wanted is a list of (title, middle), or None for where it is now."""
+        c, w, user = self.c, self.w, self.user
+        now = {o["title"]: o for o in self.contents()}
+        here = [(now[t]["id"], p or (now[t]["l"] + now[t]["w"] / 2, now[t]["t"] + now[t]["h"] / 2)) for t, p in wanted if t in now]
+        user.SetThreadDpiAwarenessContext.argtypes, user.SetThreadDpiAwarenessContext.restype = [c.c_void_p], c.c_void_p
+        user.IsZoomed.argtypes = user.IsIconic.argtypes = [w.HWND]
+        user.ShowWindow.argtypes = [w.HWND, c.c_int]
+        user.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+        user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
+        before = user.SetThreadDpiAwarenessContext(c.c_void_p(-4))
+        try:
+            for (hwnd, _), (left, top, right, bottom) in zip(here, share_monitors([p for _, p in here], self.monitors())):
+                if user.IsIconic(hwnd):
+                    user.ShowWindow(hwnd, 9)  # 9 = back to its normal size
+                at = w.RECT()
+                user.GetWindowRect(hwnd, c.byref(at))
+                x, y = (at.left + at.right) // 2, (at.top + at.bottom) // 2
+                if left <= x < right and top <= y < bottom:
+                    continue
+                if user.IsZoomed(hwnd):
+                    user.ShowWindow(hwnd, 9)
+                wide, high = right - left, bottom - top
+                for _ in range(2):  # the first move can change its size, when the monitors are scaled differently
+                    user.SetWindowPos(hwnd, None, left + wide // 10, top + high // 10, wide * 8 // 10, high * 8 // 10, 0x14)
+        finally:
+            if before:
+                user.SetThreadDpiAwarenessContext(c.c_void_p(before))
+        return [hwnd for hwnd, _ in here]
+
+    def press_f24(self, hwnd, front=True):
+        """Press a key that no keyboard has in one of our windows.
+
+        A page may only go full screen after a key or a click in that window, and one click can't count for two windows.
+        """
+        c, w, user = self.c, self.w, self.user
+        if front:
+            user.SetForegroundWindow.argtypes = user.BringWindowToTop.argtypes = [w.HWND]
+            user.GetForegroundWindow.restype = w.HWND
+            user.GetWindowThreadProcessId.argtypes = [w.HWND, c.c_void_p]
+            if user.GetForegroundWindow() != hwnd and not user.SetForegroundWindow(hwnd):
+                # Windows may refuse this to a program in the background, unless it shares the front window's input.
+                mine, other = c.windll.kernel32.GetCurrentThreadId(), user.GetWindowThreadProcessId(user.GetForegroundWindow(), None)
+                user.AttachThreadInput(mine, other, True)
+                user.BringWindowToTop(hwnd)
+                user.SetForegroundWindow(hwnd)
+                user.AttachThreadInput(mine, other, False)
+            time.sleep(0.15)
+        user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        user.PostMessageW(hwnd, 0x100, 0x87, 0x00760001)
+        user.PostMessageW(hwnd, 0x101, 0x87, 0xC0760001 - (1 << 32))
+
     def message(self, hwnd, number, a, b=0):
         out = self.c.c_size_t()
         self.user.SendMessageTimeoutW(hwnd, number, a, b, 2, 500, self.c.byref(out))
@@ -2606,6 +2690,22 @@ def do_desktop(body):
         return {"windows": taskbar[0].contents() if taskbar else []}
     except Exception:
         return {"windows": []}  # the page then falls back to the browser's own numbers
+
+
+def do_spread(body):
+    """Put each window on its monitor, then let each go full screen."""
+    if not taskbar:
+        return {"done": 0}
+    wanted = [(str(x.get("title")), (float(x["x"]), float(x["y"])) if x.get("x") is not None else None) for x in body.get("windows", [])[:8]]
+    try:
+        ids = taskbar[0].spread(wanted)
+        time.sleep(0.4)
+        for hwnd in reversed(ids):
+            taskbar[0].press_f24(hwnd)
+            time.sleep(0.5)
+        return {"done": len(ids)}
+    except Exception:
+        return {"done": 0}  # the windows then ask for a click instead
 
 
 def do_close_window(body):
