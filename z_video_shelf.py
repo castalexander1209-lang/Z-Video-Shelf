@@ -5,6 +5,7 @@ Your list, thumbnails and downloads live in the ".z-video-shelf" folder in your
 user folder, so this program can be replaced without losing anything.
 """
 import base64
+import collections
 import glob
 import hashlib
 import hmac
@@ -466,6 +467,20 @@ def fetch_preview(vid):
 
 EMBEDS = [
     (r"(?:www\.)?vimeo\.com/(?:.*/)?(\d+)", "https://player.vimeo.com/video/%s"),
+    (r"(?:www\.)?streamable\.com/(?:e/)?(\w+)$", "https://streamable.com/e/%s"),
+    (r"(?:www\.)?bitchute\.com/video/([\w-]+)", "https://www.bitchute.com/embed/%s"),
+    (r"(?:www\.)?bilibili\.com/video/(BV\w+)", "https://player.bilibili.com/player.html?bvid=%s"),
+    (r"(?:www\.)?loom\.com/share/(\w+)", "https://www.loom.com/embed/%s"),
+    (r"(?:www\.)?ted\.com/talks/(\w+)", "https://embed.ted.com/talks/%s"),
+    (r"(?:www\.)?archive\.org/details/([\w.-]+)", "https://archive.org/embed/%s"),
+    (r"(?:www\.)?coub\.com/view/(\w+)", "https://coub.com/embed/%s"),
+    (r"(?:www\.)?rutube\.ru/video/(\w+)", "https://rutube.ru/play/embed/%s"),
+    (r"(?:www\.|m\.)?ok\.ru/video/(\d+)", "https://ok.ru/videoembed/%s"),
+    (r"(?:[\w-]+\.)?wistia\.com/medias/(\w+)", "https://fast.wistia.net/embed/iframe/%s"),
+    (r"(?:www\.)?nicovideo\.jp/watch/(\w+)", "https://embed.nicovideo.jp/watch/%s"),
+    (r"(?:www\.)?instagram\.com/(?:[\w.]+/)?(?:p|reels?|tv)/([\w-]+)", "https://www.instagram.com/p/%s/embed"),
+    (r"drive\.google\.com/file/d/([\w-]+)", "https://drive.google.com/file/d/%s/preview"),
+    (r"podcasts\.apple\.com/(.+)", "https://embed.podcasts.apple.com/%s"),
     (r"(?:www\.)?dailymotion\.com/video/(\w+)", "https://www.dailymotion.com/embed/video/%s"),
     (r"(?:www\.)?tiktok\.com/.*/video/(\d+)", "https://www.tiktok.com/embed/v2/%s"),
     (r"open\.spotify\.com/(?:intl-\w+/)?((?:track|album|playlist|episode|show)/\w+)", "https://open.spotify.com/embed/%s"),
@@ -509,6 +524,10 @@ def known_embed(url):
         return "https://www.youtube.com/embed/%s?enablejsapi=1" % yt
     if host_of(url).endswith("soundcloud.com"):
         return "https://w.soundcloud.com/player/?visual=true&url=" + urllib.parse.quote(url, safe="")
+    if re.search(r"(?:^|\.)facebook\.com$", host_of(url)) and re.search(r"/(?:videos?|watch|reel)\b", url):
+        return "https://www.facebook.com/plugins/video.php?href=" + urllib.parse.quote(url, safe="")
+    if host_of(url).endswith("mixcloud.com"):
+        return "https://player-widget.mixcloud.com/widget/iframe/?feed=" + urllib.parse.quote(urllib.parse.urlsplit(url).path, safe="")
     bare = re.sub(r"^https?://", "", url, flags=re.I)
     for pattern, target in EMBEDS + extra_players():
         m = re.match(pattern, bare, re.I)
@@ -522,7 +541,14 @@ def page_embed(url):
     text, final = get_text(url)
     page = PageInfo()
     page.feed(text)
-    options = [page.first("twitter:player"),
+    site = ".".join(host_of(final).split(".")[-2:])
+    plain = html.unescape(text).replace("\\/", "/")
+    # Most video sites describe their player for search engines, or offer it as code to paste into other pages.
+    labelled = re.findall(r'"embedUrl"\s*:\s*"([^"]+)"', plain, re.I)
+    labelled += re.findall(r'itemprop=["\']embedURL["\'][^>]*?(?:content|href)=["\']([^"\']+)', plain, re.I)
+    shared = [u for u in re.findall(r'<iframe[^>]+?src=["\']((?:https?:)?//[^"\']+)', plain, re.I)
+              if site in u.split("/")[2] and re.search(r"embed", u, re.I)]
+    options = labelled[:1] + shared[:1] + [page.first("twitter:player"),
                page.first("og:video:secure_url", "og:video:url", "og:video")]
     if page.oembed:
         try:
@@ -535,6 +561,77 @@ def page_embed(url):
         if o.startswith("https://") and not o.lower().endswith(".swf"):
             return o
     return None
+
+
+streams = collections.OrderedDict()  # token -> what a video needs to be fetched
+
+
+def do_stream(body):
+    """Find the video itself with the download tool, for sites whose own player can't be used here."""
+    with lock:
+        url, quality = find(body.get("id"))["url"], db["settings"]["quality"]
+    if not tool("yt-dlp"):
+        raise Problem("This needs the download tools.")
+    if not url:
+        raise Problem("This has no link.")
+    ok = "[protocol^=http][protocol!*=dash]"
+    try:
+        r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
+                            "--socket-timeout", "20", "--encoding", "utf-8", "-S", "res:%d,vcodec:h264,proto:https" % quality,
+                            "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J", "--", url],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=75, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        raise Problem("The site took too long to answer.")
+    try:
+        d = json.loads(r.stdout.decode("utf-8", "replace")) or {}
+        d = (d.get("entries") or [d])[0]
+        d = (d.get("requested_downloads") or [d])[0]
+        source = d["url"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        lines = [l[6:].strip() for l in r.stderr.decode("utf-8", "replace").splitlines() if l.startswith("ERROR:")]
+        raise Problem(friendly_error(url, lines[-1] if lines else "No video was found on that page."))
+    headers = {k: v for k, v in (d.get("http_headers") or {}).items() if k.lower() in ("user-agent", "referer", "origin", "accept-language")}
+    if d.get("cookies"):
+        headers["Cookie"] = "; ".join(re.findall(r"(?:^|; )(?!(?:Domain|Path|Expires|Secure|HttpOnly|SameSite)\b)([^=;]+=[^;]*)", d["cookies"]))
+    token = uuid.uuid4().hex
+    with lock:
+        streams[token] = {"urls": [source], "headers": headers}
+        while len(streams) > 60:
+            streams.popitem(last=False)
+    return {"type": "media", "src": "/stream/%s/0" % token}
+
+
+def friendly_error(url, text):
+    if x_id(url) and re.search(r"NSFW|authenticat|log.?in|not authorized|protected", text, re.I):
+        return "X only shows this post to people who are signed in."
+    if x_id(url) and "No video" in text:
+        return "There is no video in this post."
+    return text[:400]
+
+
+def rewrite_playlist(text, base, stream):
+    """Point the pieces of an HLS video back at this app, which knows the headers they need."""
+    token, seen = stream["token"], {u: i for i, u in enumerate(stream["urls"])}
+
+    def local(address):
+        full = urllib.parse.urljoin(base, address)
+        if not re.match(r"https?://", full, re.I):
+            return address
+        if full not in seen:
+            seen[full] = len(stream["urls"])
+            stream["urls"].append(full)
+        # Browsers go by the ending to tell what kind of piece it is.
+        end = re.search(r"\.(m3u8|ts|m4s|mp4|aac|m4a|vtt|key)$", urllib.parse.urlsplit(full).path.lower())
+        return "/stream/%s/%d%s" % (token, seen[full], end.group(0) if end else "")
+
+    out = []
+    for line in text.splitlines():
+        if line.startswith("#"):
+            line = re.sub(r'URI="([^"]+)"', lambda m: 'URI="%s"' % local(m.group(1)), line)
+        elif line.strip():
+            line = local(line.strip())
+        out.append(line)
+    return "\n".join(out) + "\n"
 
 
 def framing_blocked(url):
@@ -721,11 +818,7 @@ def run_download(vid):
             if m:
                 job["pct"] = int(float(m.group(1)))
             elif line.startswith("ERROR:"):
-                last = line[6:].strip()
-                if x_id(url) and re.search(r"NSFW|authenticat|log.?in|not authorized|protected", last, re.I):
-                    last = "X only shows this post to people who are signed in."
-                elif x_id(url) and "No video" in last:
-                    last = "There is no video in this post."
+                last = friendly_error(url, line[6:].strip())
         if p.wait():
             error = last or "The download did not finish."
     except Exception as e:
@@ -1223,6 +1316,8 @@ def do_settings(body):
     with lock:
         if body.get("quality") in (480, 720, 1080, 2160):
             db["settings"]["quality"] = body["quality"]
+        if body.get("player") in ("site", "app"):
+            db["settings"]["player"] = body["player"]
         if isinstance(body.get("view"), dict):
             view = body["view"]
             db["settings"]["view"] = {"mode": view.get("mode") if view.get("mode") in ("details", "pictures", "names") else "details",
@@ -1451,7 +1546,7 @@ def do_lock(body):
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login}
 ACTIONS = {"/api/" + k: f for k, f in {
     "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
-    "restore": do_restore, "player": do_player, "tools": do_tools, "download": do_download, "cancel": do_cancel,
+    "restore": do_restore, "player": do_player, "stream": do_stream, "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
@@ -1523,6 +1618,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.stay_open()
         if not self.unlocked():
             return self.reply(401, {"error": "Locked"})
+        m = re.fullmatch(r"/stream/([0-9a-f]{32})/(\d+)(?:\.\w+)?", path)
+        if m:
+            return self.relay(m.group(1), int(m.group(2)))
         m = re.fullmatch(r"/(thumbs|media|photo|photo-small)/([0-9a-f]{32})(\.\w+)?", path)
         if m:
             kind, key, ext = m.groups()
@@ -1539,6 +1637,47 @@ class Handler(BaseHTTPRequestHandler):
             if p and kind == "photo-small":
                 return self.send_file(os.path.join(PHOTO_THUMBS, "%s-%d.jpg" % (key, p["when"])), "max-age=86400")
         self.reply(404, {"error": "Not found"})
+
+    def relay(self, token, number):
+        """Pass a site's video through, a piece at a time."""
+        with lock:
+            stream = streams.get(token)
+            address = stream["urls"][number] if stream and number < len(stream["urls"]) else None
+        if not address:
+            return self.reply(404, {"error": "Not found"})
+        headers, m = dict(stream["headers"]), re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        if m:
+            start = int(m.group(1))
+            end = min(int(m.group(2) or start + CHUNK - 1), start + CHUNK - 1)
+            headers["Range"] = "bytes=%d-%d" % (start, end)
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(address, headers=headers), timeout=25)
+        except urllib.error.HTTPError as e:
+            return self.reply(416 if e.code == 416 else 502, {"error": "The site answered %d." % e.code})
+        except OSError:
+            return self.reply(502, {"error": "The site did not answer."})
+        with r:
+            kind = r.headers.get_content_type().lower()
+            if "mpegurl" in kind or urllib.parse.urlsplit(address).path.lower().endswith(".m3u8"):
+                text = r.read(8_000_000).decode("utf-8", "replace")
+                with lock:
+                    stream["token"] = token
+                    text = rewrite_playlist(text, r.geturl(), stream)
+                return self.reply(200, text.encode("utf-8"), "application/vnd.apple.mpegurl")
+            # Never pass on anything that a browser could run as a page of this app.
+            self.send_response(r.status)
+            piece = urllib.parse.urlsplit(address).path.lower()
+            self.send_header("Content-Type", "video/mp2t" if piece.endswith(".ts") else
+                             kind if re.fullmatch(r"(?:video|audio)/[\w.+-]+", kind) else
+                             "application/octet-stream" if stream.get("token") else "video/mp4")
+            for name in ("Content-Length", "Content-Range"):
+                if r.headers.get(name):
+                    self.send_header(name, r.headers[name])
+            for k, val in (("Accept-Ranges", "bytes"), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                           ("Content-Security-Policy", "sandbox"), ("Cross-Origin-Resource-Policy", "same-origin")):
+                self.send_header(k, val)
+            self.end_headers()
+            shutil.copyfileobj(r, self.wfile, 1 << 17)
 
     def send_file(self, path, cache="no-store"):
         try:

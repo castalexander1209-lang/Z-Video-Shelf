@@ -1,5 +1,11 @@
 # What changed
 
+## 1.3.0
+
+- Many more sites play. The app finds players that sites describe on their pages, and knows more of the common ones
+- The app's own player: with the download tools it can play the video itself, on the many sites yt-dlp supports. It is used when a site has no player and for videos on X, or always if you choose it in Settings
+- Choose a thumbnail from a video playing in the app's player, without downloading it
+
 ## 1.2.1
 
 - Clearer message when the app can't find a site's player

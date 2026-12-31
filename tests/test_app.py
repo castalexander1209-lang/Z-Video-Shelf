@@ -82,6 +82,27 @@ class Players(unittest.TestCase):
                 z.do_players({"text": bad})
 
 
+    def test_players_described_on_the_page(self):
+        real = z.get_text
+        self.addCleanup(setattr, z, "get_text", real)
+        pages = {
+            '<script type="application/ld+json">{"embedUrl":"https:\\/\\/v.example.com\\/embed\\/9"}</script>': "https://v.example.com/embed/9",
+            '<link itemprop="embedURL" href="https://example.com/e/7">': "https://example.com/e/7",
+            '<textarea>&lt;iframe width="1" src="https://www.example.com/embed/5"&gt;</textarea>': "https://www.example.com/embed/5",
+            '<iframe src="https://ads.other.net/embed/1"></iframe>': None,
+        }
+        for page, found in pages.items():
+            z.get_text = lambda url, page=page: (page, "https://www.example.com/watch/5")
+            self.assertEqual(z.page_embed("https://www.example.com/watch/5"), found)
+
+    def test_segmented_video_goes_through_the_app(self):
+        stream = {"token": "t", "urls": ["https://a.com/v/main.m3u8"]}
+        text = '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k.key"\n#EXTINF:4,\nseg1.ts\n#EXTINF:4,\nhttps://b.com/seg2.ts?x=1\n'
+        self.assertEqual(z.rewrite_playlist(text, "https://a.com/v/main.m3u8", stream),
+                         '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="/stream/t/1.key"\n#EXTINF:4,\n/stream/t/2.ts\n#EXTINF:4,\n/stream/t/3.ts\n')
+        self.assertEqual(stream["urls"][1:], ["https://a.com/v/k.key", "https://a.com/v/seg1.ts", "https://b.com/seg2.ts?x=1"])
+
+
 class Updates(unittest.TestCase):
     def test_versions_compare_as_numbers(self):
         self.assertGreater(z.version_key("1.10.0"), z.version_key("1.9.9"))

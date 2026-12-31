@@ -567,6 +567,8 @@ function panelMenu(anchor, p, t) {
     t.v && t.v.kind !== 'photo' && ['Make a clip…', () => openClipper(p)],
     m && [m.loop ? 'Stop repeating' : 'Repeat', () => { m.loop = !m.loop }],
     m && ['Speed: ' + m.playbackRate + '×', () => menu(anchor, ['Speed', ...[.25, .5, .75, 1, 1.25, 1.5, 2].map(s => [s + '×', () => { m.playbackRate = s }])])],
+    t.v && t.v.url && !t.v.hasFile && p.el.classList.contains('embed') && ['Switch to the app’s player', async () => { if (S.tools.ready || await getTools()) { p.force = 'app'; p.time = position(p) || 0; show(p) } }],
+    m && m.src.includes('/stream/') && ['Switch to the site’s player', () => { p.force = 'site'; show(p) }],
     ['Move to another window…', () => sendMenu(anchor, p)],
     ['Full screen', () => p.el.requestFullscreen().catch(() => toast('Full screen isn’t available here.'))],
     t.v && t.v.url && ['Open the website', () => window.open(t.v.url, '_blank', 'noopener')]]);
@@ -592,7 +594,10 @@ async function show(p) {
   p.bar.replaceChildren(title, ...(p.queue ? [btn('‹', () => step(p, -1), '', 'Previous'), btn('›', () => step(p, 1), '', 'Next')] : []), more, btn('⤢', () => fill(p), '', 'Fill the workspace'), btn('✕', () => closePanel(p), '', 'Close'));
   const local = src => {
     const m = el('video'); m.autoplay = !still; m.playsInline = true; if (t.pic) m.poster = t.pic; m.onplay = () => setOn(p, true); m.onpause = () => setOn(p, false);
-    m.onended = () => ended(p, t.v); m.onerror = () => { if (m.getAttribute('src')) message(p, t, 'This file won’t play here.') };
+    m.onended = () => ended(p, t.v); m.onerror = () => {
+      if (!m.getAttribute('src')) return; if (!src.startsWith('/stream/')) return message(p, t, 'This file won’t play here.');
+      // Addresses of streamed videos run out after a while. Ask for a new one, once.
+      if (Date.now() - (p.renewed || 0) > 60000) { p.renewed = Date.now(); p.time = m.currentTime || at; p.paused = m.paused && m.readyState > 0; show(p) } else message(p, t, 'The site stopped sending this video.') };
     m.onloadedmetadata = () => { if (at) m.currentTime = at; if (m.videoWidth) setRatio(p, m.videoWidth / m.videoHeight) };
     m.onresize = () => { if (m.videoWidth) setRatio(p, m.videoWidth / m.videoHeight) }; m.src = src;
     p.screen.replaceChildren(m, ...(t.v.kind === 'audio' && !t.pic ? [el('div', 'sound', t.title)] : []), mediaControls(p, m));
@@ -606,10 +611,18 @@ async function show(p) {
   if (t.v.clipOf) return message(p, t, 'This clip’s file isn’t ready or is missing.');
   if (!t.v.url) return message(p, t, 'This file has been moved or deleted.');
   p.screen.replaceChildren(el('div', 'msg', 'Opening…'));
-  let r; try { r = await api('player', { id: t.v.id }) } catch (e) { r = { type: 'none' } }
+  let r, why = ''; try { r = await api('player', { id: t.v.id }) } catch (e) { r = { type: 'none' } }
+  // The app's own player: when the site has none, for videos on X, or because the person prefers it. YouTube and Vimeo
+  // players already do what the app needs, and music widgets show more than sound.
+  const site = r.type === 'embed' ? new URL(r.src).hostname : '', keep = /(^|\.)(youtube\.com|vimeo\.com|spotify\.com|soundcloud\.com|podcasts\.apple\.com)$/.test(site);
+  const own = p.force ? p.force === 'app' : r.type === 'none' || site === 'platform.twitter.com' || (S.settings.player === 'app' && !keep);
+  if (own && r.type !== 'media' && S.tools.ready) {
+    if (!p.dead && turn === p.turn) p.screen.replaceChildren(el('div', 'msg', 'Finding the video…'));
+    try { r = await api('stream', { id: t.v.id }) } catch (e) { why = e.message }
+  }
   if (p.dead || turn !== p.turn) return;
   if (r.type === 'media') return local(r.src);
-  if (r.type === 'none') return message(p, t, 'The app couldn’t find a player for this link. Downloading it may still work.');
+  if (r.type === 'none') return message(p, t, S.tools.ready ? 'The app couldn’t play this link. ' + why : 'The app couldn’t find this site’s player. With the download tools, it can usually play the video itself.');
   const src = new URL(r.src), f = el('iframe'), shield = el('div', 'shield'); f.title = t.title; shield.title = 'Drag to move. Click to use the player.';
   // No pop-ups, and no taking over the app window.
   f.sandbox = 'allow-scripts allow-same-origin allow-forms allow-presentation';
@@ -620,7 +633,7 @@ async function show(p) {
   }
   if (src.origin === YT) f.onload = () => f.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', YT);
   // Posts and music players have no fixed shape; short videos are tall.
-  setRatio(p, /platform\.twitter|soundcloud|spotify/.test(src.hostname) ? null : /tiktok/.test(src.hostname) || /\/shorts\//.test(t.v.url) ? 9 / 16 : 16 / 9);
+  setRatio(p, /platform\.twitter|soundcloud|spotify|podcasts\.apple|mixcloud|instagram/.test(src.hostname) ? null : /tiktok/.test(src.hostname) || /\/shorts\//.test(t.v.url) ? 9 / 16 : 16 / 9);
   f.src = src.href; p.screen.replaceChildren(f, shield); p.el.classList.add('embed', 'live');
   if (src.hostname === 'platform.twitter.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? X hides some posts, such as age-restricted ones, from other apps.') }, 6000);
 }
@@ -648,20 +661,22 @@ function xNote(p, t, text) {
 }
 function message(p, t, text) {
   const m = el('div', 'msg', text), r = el('div');
-  if (canGet(t.v)) r.append(btn('Download it', () => download(t.v), 'btn go'));
+  if (t.v.url && !S.tools.ready) r.append(btn('Get the download tools', async () => { if (await getTools()) show(p) }, 'btn go'));
+  else if (canGet(t.v)) r.append(btn('Download it', () => download(t.v), 'btn go'));
   if (t.v.url) r.append(btn('Open the website', () => window.open(t.v.url, '_blank', 'noopener'))); m.append(r); p.screen.replaceChildren(m);
 }
 
 /* ---------- frames and clips ---------- */
 /* The downloaded copy in this player, or null after saying what to do first. */
-function ownCopy(p, why) {
+function ownCopy(p, why, streamOk) {
   const v = item(p.ref.slice(2)), m = p.screen.querySelector('video');
+  if (streamOk && m && m.src.includes('/stream/')) return m;
   if (!v.hasFile) { v.clipOf || !v.url ? toast('This file is missing.') : toast(why + ', this has to be downloaded first.', 'Download', () => download(v)); return null }
   if (!m || !m.src.includes('/media/')) { p.time = position(p) || 0; show(p); toast('Switched to your downloaded copy. Choose this again when it’s ready.'); return null }
   return m;
 }
 async function useFrame(p) {
-  const v = item(p.ref.slice(2)), m = ownCopy(p, 'To pick a frame'); if (!m) return;
+  const v = item(p.ref.slice(2)), m = ownCopy(p, 'To pick a frame', true); if (!m) return;
   if (!m.videoWidth) return toast('Wait for the picture to appear, then try again.');
   const k = Math.min(1, 960 / m.videoWidth), c = el('canvas'); c.width = m.videoWidth * k; c.height = m.videoHeight * k;
   c.getContext('2d').drawImage(m, 0, 0, c.width, c.height);
@@ -714,6 +729,15 @@ async function openLayout(l) {
 }
 
 /* ---------- downloads ---------- */
+/* Offers the download tools and waits for them. */
+async function getTools() {
+  if (!S.tools.busy) {
+    if (!await ask('Get the download tools?', 'They let the app download videos, and play them itself when a site’s player can’t be used. This fetches two free tools, yt-dlp and FFmpeg, from their official GitHub pages (about 230 MB) and checks they are genuine.', null, [['Get them', true]])) return false;
+    if (!await act('tools')) return false;
+  }
+  toast('Getting the tools. This can take a few minutes.'); while (S.tools.busy) await new Promise(r => setTimeout(r, 1000));
+  if (S.tools.error) toast(S.tools.error); return S.tools.ready;
+}
 async function download(v) {
   if (S.tools.busy) return toast('Still getting the download tools. Try again when they’re ready.');
   if (!S.tools.ready) {
@@ -918,6 +942,8 @@ function openSettings() {
   const q = el('select'); q.setAttribute('aria-label', 'Best download quality');
   [[480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; q.append(o) });
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
+  const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
+  who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
   const pw = el('form'), err = el('div', 'err'); err.setAttribute('role', 'alert');
   if (S.hasPassword) pw.append(inputs[0][0]); pw.append(inputs[1][0], err);
@@ -929,6 +955,7 @@ function openSettings() {
   b.replaceChildren(el('h3', '', 'Colors'), colorSettings(), el('h3', '', 'Downloads'), line('Best quality', q),
     line('Saved in ' + S.settings.downloadDir, btn('Open', () => act('open-downloads')), btn('Change…', async () => { try { const path = await pickFolder('Choose a download folder'); if (path) { await act('settings', { path }); openSettings() } } catch (e) { toast(e.message) } })), t,
     el('h3', '', 'Password'), el('p', '', 'This locks the app. It doesn’t encrypt files, so someone using your Windows account could still open downloads from their folder.'), pw,
+    el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),
     el('h3', '', 'Site players'), line(S.players ? S.players + ' extra site players added' : 'Add players for more sites from a file', btn('Choose a file…', () => $('playersFile').click())),
     el('h3', '', 'Updates'), line('Version ' + S.version, btn('Check for updates', async () => { if (await checkUpdate(true)) { $('setDlg').close(); installUpdate() } })),
     el('h3', '', 'First version'), line('Bring in a list from the old Video Shelf', btn('Choose its folder…', async () => { try { const path = await pickFolder('Choose the old Video Shelf folder'); if (path) { const r = await api('import', { path }); await refresh(); toast('Added ' + r.added) } } catch (e) { toast(e.message) } })));

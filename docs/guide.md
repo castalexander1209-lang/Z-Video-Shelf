@@ -39,6 +39,12 @@ Players show only their picture. Point at one to see its title and controls.
 
 **Players from websites** use the mouse themselves, so moving them takes one extra step. Drag the picture to move it, or click once to use the site's player. It can be dragged again after the mouse leaves it.
 
+### The site's player or the app's player
+
+Videos from websites normally use the site's own player. The app can also play the video itself, which gives you just the picture, free dragging, **Play all** and saved positions. That needs the download tools and takes a few seconds longer to start.
+
+It happens by itself when a site has no player to offer, and for videos on X. To use it for one video, choose **⋯ > Switch to the app's player**. To use it for everything, change **Settings > Playing videos from websites**. YouTube and Vimeo keep their own players, which already work with those features.
+
 ### Several windows and monitors
 
 Under **Windows**:
