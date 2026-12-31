@@ -316,7 +316,7 @@ function drawTop() {
       S.layouts.length && 'Open saved workspace', ...S.layouts.map(l => [l.name, () => openLayout(l)]), S.layouts.length && 'Open it full screen', ...S.layouts.map(l => [l.name, () => openLayout(l, true)])]));
     const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], team().length > 1 && ['All windows full screen', () => fullAll()], panels.length && ['Move everything to a new window', popOut]]));
     if (panels.length || team().length > 1) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.push(b, muteButton(), shiftSlider()) }
-    if (panels.length) { const b = btn('Autofit', autofit); b.title = 'Fit everything in this window. Click again for another arrangement.'; acts.push(b) }
+    if (panels.length) { const b = btn('Autofit', autofit); b.title = 'Fit everything in this window. Click again for the next arrangement, or with Shift for the one before.'; acts.push(b) }
     acts.push(...[sav, win, lay].filter(Boolean));
     acts.push(btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', bareScreen));
   }
@@ -568,7 +568,7 @@ function loadPanels(list) {
 }
 function closePanel(p) {
   if (p.dead) return; if (p.solo) return closeHere(); clearTimeout(p.timer); clearTimeout(p.check); p.dead = true; if (clipper?.p === p) closeClipper();
-  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; fitting = { name: '' }; openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
+  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; fitting = freshFit(); openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
 }
 function fill(p) { p.max = !p.max; raise(p); place(p) }
 /* ---------- autofit ---------- */
@@ -617,25 +617,64 @@ function oneLarge(rs, W, H, main) {
   return best;
 }
 const below = (rs, W, H, main) => turned(oneLarge(rs.map(r => 1 / r), H, W, main)), evenly = (rs, W, H) => biggest([inRows(rs, W, H), inColumns(rs, W, H)]);
+const flipped = (make, way) => (rs, W, H, main) => make(rs, W, H, main).map(b => way === 'l' ? { ...b, l: W - b.l - b.w } : { ...b, t: H - b.t - b.h });
 const FITS = [
-  ['Best fit', (rs, W, H) => {
+  ['best fit', (rs, W, H) => {
     // One large and several small is only better when it covers clearly more.
     const even = evenly(rs, W, H), uneven = rs.length < 9 && rs.length > 2 ? biggest(rs.flatMap((_, i) => [oneLarge(rs, W, H, i), below(rs, W, H, i)])) : even; return covered(uneven) > covered(even) * 1.12 ? uneven : even }],
-  ['One large, the rest beside it', oneLarge],
-  ['One large, the rest below it', below],
-  ['Rows', inRows], ['Columns', inColumns], ['Even grid', inGrid]];
-let fitting = { name: '' };
-const arrangement = name => { const i = panels.indexOf(fitting.main); return (FITS.find(f => f[0] === name)?.[1] || evenly)(panels.map(p => p.ratio || 1), stage.clientWidth, stage.clientHeight, i < 0 ? 0 : i) };
-function tile() { if (panels.length && stage.clientWidth) arrangement(fitting.name).forEach((b, i) => { panels[i].max = false; setBox(panels[i], b) }) }
-/* Each click shows the next arrangement. Those that would look the same for these videos are left out. */
-function autofit() {
-  if (!panels.length || !stage.clientWidth) return; const seen = [], W = stage.clientWidth;
+  ['one large, the rest beside it', oneLarge], ['one large, the rest below it', below],
+  ['rows', inRows], ['columns', inColumns], ['even grid', inGrid],
+  ['one large, the rest on its left', flipped(oneLarge, 'l')], ['one large, the rest above it', flipped(below, 't')]];
+/* Any number of further arrangements: the window is split in two, each part again, and so on until every picture has a
+   place. Every split is random, but from a fixed start, so the same videos always give the same arrangements. */
+function dice(seed) { return () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 } }
+function randomSplit(n, roll, loose) {
+  const order = Array.from({ length: n }, (_, i) => i); for (let i = n - 1; i > 0; i--) { const k = Math.floor(roll() * (i + 1)); [order[i], order[k]] = [order[k], order[i]] }
+  // Loose ones may also have a picture smaller than its place. That gives few videos more variety.
+  const build = list => { if (list.length === 1) return { i: list[0], size: loose && (n === 1 || roll() < .6) ? .4 + roll() * .55 : 1, x: Math.floor(roll() * 3) / 2, y: Math.floor(roll() * 3) / 2 }; const k = 1 + Math.floor(roll() * (list.length - 1)); return { stacked: roll() < .5, a: build(list.slice(0, k)), b: build(list.slice(k)) } };
+  return build(order);
+}
+/* Gives every picture its proportions exactly. The height of a part is always k times its width plus c. */
+const fromSplit = tree => (rs, W, H) => {
+  const out = [], measure = t => {
+    if (!t.a) return { t, k: 1 / rs[t.i], c: 0 }; const a = measure(t.a), b = measure(t.b);
+    if (t.stacked) return { t, a, b, k: a.k + b.k, c: a.c + b.c + GAP }; const k = 1 / (1 / a.k + 1 / b.k); return { t, a, b, k, c: k * (a.c / a.k + b.c / b.k - GAP) };
+  };
+  const put = (m, l, t, w) => {
+    const h = m.k * w + m.c, x = m.t; if (!m.a) { out[x.i] = { l: l + w * (1 - x.size) * x.x, t: t + h * (1 - x.size) * x.y, w: w * x.size, h: h * x.size }; return }
+    if (x.stacked) { put(m.a, l, t, w); put(m.b, l, t + m.a.k * w + m.a.c + GAP, w) } else { const wa = (h - m.a.c) / m.a.k; put(m.a, l, t, wa); put(m.b, l + wa + GAP, t, w - wa - GAP) }
+  };
+  const m = measure(tree), w = Math.min(W - 2 * GAP, (H - 2 * GAP - m.c) / m.k); put(m, (W - w) / 2, (H - m.k * w - m.c) / 2, w); return out;
+};
+/* The first so many arrangements for these pictures, without any that look the same. */
+function arrangements(rs, W, H, main, count) {
+  const seen = new Set(), list = [], unseen = boxes => { const k = boxes.map(b => [b.l, b.t, b.w, b.h].map(x => Math.round(x / W * 50))).join(); return !seen.has(k) && seen.add(k) };
+  for (const [name, make] of FITS) { if (list.length === count) return list; const boxes = make(rs, W, H, main); if (unseen(boxes)) list.push({ name, make, boxes }) }
+  const roll = dice(rs.length), more = [], want = count - list.length;
+  // Those that cover the most come first, as long as no picture gets tiny.
+  const gather = (tries, loose) => { for (let i = 0; i < tries && more.length < want * 4 + 1500; i++) { const make = fromSplit(randomSplit(rs.length, roll, loose)), boxes = make(rs, W, H); if (!boxes.every(b => b.w > 24 && b.h > 24) || !unseen(boxes)) continue;
+    const all = covered(boxes); more.push({ name: '', make, boxes, score: all / W / H + .25 * Math.min(1, Math.min(...boxes.map(b => b.w * b.h)) * rs.length / all) }) } };
+  if (!want) return list; gather(want * 8 + 3000, false); if (more.length < want * 2) gather(want * 40 + 1500, true);
+  // Mirror images, with every picture the same size as in one before, move down the list a little each time.
+  const twins = new Map(); more.sort((a, b) => b.score - a.score).forEach(x => { const k = x.boxes.map(b => Math.round(b.w / W * 25)).join(), n = twins.get(k) || 0; twins.set(k, n + 1); x.score -= n * .05 });
+  return [...list, ...more.sort((a, b) => b.score - a.score).slice(0, want)];
+}
+const freshFit = () => ({ at: -1, n: 0, make: null }), ratios = () => panels.map(p => p.ratio || 1);
+let fitting = freshFit(), plan = null;
+const mainAt = () => Math.max(0, panels.indexOf(fitting.main));
+function tile() {
+  if (!panels.length || !stage.clientWidth) return; if (fitting.n !== panels.length) fitting = freshFit();
+  (fitting.make || evenly)(ratios(), stage.clientWidth, stage.clientHeight, mainAt()).forEach((b, i) => { panels[i].max = false; setBox(panels[i], b) });
+}
+/* Each click shows the next arrangement, and a click with Shift the one before. */
+function autofit(e) {
+  if (!panels.length || !stage.clientWidth) return; const W = stage.clientWidth, H = stage.clientHeight, rs = ratios(), count = S.settings.fits || 6;
   // The large one is the player that was used last.
   fitting = { ...fitting, main: panels.reduce((a, b) => +b.el.style.zIndex > +a.el.style.zIndex ? b : a) };
-  const alike = (a, b) => a.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - b[i][k]) < W * .015)), now = panels.map(boxOf);
-  for (const [name] of FITS) { if (seen.length >= (S.settings.fits || FITS.length)) break; const boxes = arrangement(name); if (!seen.some(s => alike(s.boxes, boxes))) seen.push({ name, boxes }) }
-  let at = arranged || panels.some(p => p.max) ? 0 : (seen.findIndex(s => s.name === fitting.name) + 1) % seen.length; if (alike(seen[at].boxes, now)) at = (at + 1) % seen.length;
-  fitting.name = seen[at].name; arranged = false; tile(); toast(seen.length > 1 ? `Autofit ${at + 1} of ${seen.length}: ${fitting.name.toLowerCase()}` : 'Fitted to the window');
+  const key = JSON.stringify([W, H, count, mainAt(), rs.map(r => r.toFixed(3))]); if (plan?.key !== key) plan = { key, list: arrangements(rs, W, H, mainAt(), count) };
+  const list = plan.list, n = list.length, by = e?.shiftKey ? -1 : 1, now = panels.map(boxOf), same = boxes => boxes.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - now[i][k]) < W * .01));
+  let at = arranged || fitting.n !== panels.length || panels.some(p => p.max) ? 0 : (Math.max(fitting.at, by < 0 ? 0 : -1) + by + n) % n; if (same(list[at].boxes)) at = (at + by + n) % n;
+  fitting = { ...fitting, at, n: panels.length, make: list[at].make }; arranged = false; tile(); toast(n > 1 ? `Autofit ${at + 1} of ${n}` + (list[at].name && ': ' + list[at].name) : 'Fitted to the window');
 }
 /* Some of the picture always stays where it can be grabbed. */
 const inReach = b => { const W = stage.clientWidth, H = stage.clientHeight; b.l = Math.min(W - 40, Math.max(40 - b.w, b.l)); b.t = Math.min(H - 40, Math.max(40 - b.h, b.t)); return b };
@@ -1267,7 +1306,9 @@ function openSettings() {
   const q = el('select'); q.setAttribute('aria-label', 'Best download quality');
   [[480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; q.append(o) });
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
-  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish', fits: 'Arrangements Autofit goes through' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
+  const fits = el('input'); fits.type = 'number'; fits.min = 1; fits.max = 999; fits.className = 'number'; fits.value = S.settings.fits || 6; fits.setAttribute('aria-label', 'Number of Autofit arrangements');
+  fits.onchange = () => { const n = Math.min(999, Math.max(1, Math.round(+fits.value) || 6)); fits.value = n; act('settings', { fits: n }) };
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -1284,7 +1325,7 @@ function openSettings() {
     el('h3', '', 'Library'), line('Show every item at once, without “Show more”', choice('showAll', [['off', 'Off'], ['on', 'On']], S.settings.showAll ? 'on' : 'off', v => v === 'on')), el('p', '', 'With thousands of items, scrolling and opening sections may get slower.'),
     el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
     line('Repeat videos when they finish', choice('loop', [['on', 'On'], ['off', 'Off']], S.settings.loop ? 'on' : 'off', v => v === 'on')),
-    line('Arrangements Autofit goes through', choice('fits', FITS.map((_, i) => [i + 1, i ? String(i + 1) : '1 (best fit only)']), S.settings.fits || FITS.length, Number)),
+    line('Number of Autofit arrangements', fits),
     line('Double-click a video to fill the workspace', choice('dblclick', [['on', 'On'], ['off', 'Off']], S.settings.dblclick === false ? 'off' : 'on', v => v === 'on')),
     line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),
     el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),

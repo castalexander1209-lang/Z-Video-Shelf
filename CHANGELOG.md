@@ -1,5 +1,10 @@
 # What changed
 
+## 1.11.0
+
+- **Settings > Number of Autofit arrangements** takes any number up to 999. Beyond the usual ones, Autofit works out more for the videos that are open, those that fill the window best first
+- Shift-click **Autofit** to go back to the arrangement before
+
 ## 1.10.2
 
 - **Settings > Arrangements Autofit goes through**, from 1 to 6
