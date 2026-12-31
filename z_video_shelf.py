@@ -70,7 +70,7 @@ class Problem(Exception):
 
 ITEM = {"url": "", "site": "", "note": "", "title": "", "description": "", "author": "", "thumb": "",
         "status": "ready", "added": 0, "kind": "video", "tags": [], "fav": False, "watched": False,
-        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0, "looked": 0}
+        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0, "looked": 0, "color": 100}
 
 
 def load():
@@ -834,7 +834,7 @@ def do_stream(body):
     finding.acquire()
     try:
         r = run_tool(leads_to(url) if reddit_short(url) and "v.redd.it" not in url else url, [
-            "--playlist-items", "1", "--socket-timeout", "20", "-S", "res:%d,vcodec:h264,proto:https" % quality,
+            "--playlist-items", "1", "--socket-timeout", "20", "-S", "res:%d,hdr:SDR,vcodec:h264,proto:https" % quality,  # HDR looks too strong on most screens
             "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/bv[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J"], 75)
     except subprocess.TimeoutExpired:
         raise Problem("The site took too long to answer.")
@@ -1173,7 +1173,7 @@ def run_download(vid):
         if kind == "audio":
             cmd += ["-f", "ba/b", "-S", "acodec:aac"]
         else:
-            cmd += ["-f", "bv*+ba/b", "-S", "res:%d,vcodec:h264,acodec:aac,ext" % quality, "--merge-output-format", "mp4"]
+            cmd += ["-f", "bv*+ba/b", "-S", "res:%d,hdr:SDR,vcodec:h264,acodec:aac,ext" % quality, "--merge-output-format", "mp4"]
         p = subprocess.Popen(cmd + ["--", url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         procs[vid] = p
@@ -1546,6 +1546,8 @@ def do_update(body):
         for k in ("fav", "watched"):
             if k in body:
                 v[k] = bool(body[k])
+        if isinstance(body.get("color"), int) and 0 <= body["color"] <= 200:
+            v["color"] = body["color"]
         if body.get("kind") in ("video", "audio", "gif", "photo"):
             v["kind"] = body["kind"]
         if "tags" in body:
@@ -1653,7 +1655,7 @@ def do_layout(body):
             sound = p.get("sound")
             if isinstance(sound, dict):
                 panels[-1]["sound"] = {"volume": min(max(float(sound.get("volume", 1)), 0), 1), "muted": bool(sound.get("muted"))}
-            panels[-1]["loop"] = bool(p.get("loop"))
+            panels[-1]["loop"] = "off" if p.get("loop") == "off" else bool(p.get("loop"))  # False = whatever the setting says
             panels[-1]["rate"] = min(max(float(p.get("rate") or 1), 0.25), 4)
     # One entry for each window the layout covers: where it was on the desktop.
     # cx and cy are its middle in real pixels, which tells which monitor it was on.
@@ -1700,6 +1702,12 @@ def do_settings(body):
             db["settings"]["open"] = body["open"]
         if body.get("drag") in ("picture", "outline"):
             db["settings"]["drag"] = body["drag"]
+        if body.get("fits") in range(1, 1000):
+            db["settings"]["fits"] = int(body["fits"])
+        if isinstance(body.get("loop"), bool):
+            db["settings"]["loop"] = body["loop"]
+        if isinstance(body.get("cardColors"), bool):
+            db["settings"]["cardColors"] = body["cardColors"]
         if isinstance(body.get("dblclick"), bool):
             db["settings"]["dblclick"] = body["dblclick"]
         if body.get("corners") in (0, 8, 18):
@@ -2422,6 +2430,19 @@ class Server(ThreadingHTTPServer):
 
 # ---------- starting and stopping ----------
 
+# Windows lets the graphics card draw some videos by itself, a few at a time. Those skip the browser's colors, and the
+# card's own video "improvements" and HDR can make them far too strong. These have the browser draw every video.
+PLAIN_COLORS = ["--disable_direct_composition_video_overlays", "--disable_vp_auto_hdr", "--disable_vp_super_resolution"]
+
+
+def card_colors():
+    try:  # this may be a second start, which hasn't loaded the library
+        with open(os.path.join(BASE, "library.json"), encoding="utf-8") as f:
+            return json.load(f)["settings"].get("cardColors") is True
+    except (OSError, ValueError, KeyError, AttributeError):
+        return False
+
+
 def open_window(url):
     """Open the app in its own window: no tabs, no address bar, separate from normal browsing."""
     places = [os.environ.get(k, "") for k in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
@@ -2431,7 +2452,7 @@ def open_window(url):
             if place and os.path.isfile(full):
                 subprocess.Popen([full, "--app=" + url, "--user-data-dir=" + os.path.join(BASE, "window"),
                                   "--no-first-run", "--no-default-browser-check", "--disable-sync",
-                                  "--autoplay-policy=no-user-gesture-required", "--window-size=1360,860"])
+                                  "--autoplay-policy=no-user-gesture-required", "--window-size=1360,860"] + ([] if card_colors() else PLAIN_COLORS))
                 return
     webbrowser.open(url)
 

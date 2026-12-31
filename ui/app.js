@@ -27,6 +27,7 @@ async function refresh() {
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
   document.querySelectorAll('[data-job]').forEach(e => { const j = S.jobs[e.dataset.job]; if (j && j.state === 'running') e.textContent = working(e.dataset.job, j) });
   if ($('setDlg').open) { drawTools(); drawPhone() } makePictures();
+  everyPanel().forEach(p => { tone(p); const m = p.screen.querySelector('video'), v = item(p.ref.slice(2)); if (m && v) m.loop = loops(p, v) });
   if (S.tools.busy || S.phone?.busy || jobs.some(j => j.state !== 'error') || S.items.some(v => v.status === 'pending'))
     timer = setTimeout(() => refresh().catch(e => toast(e.message)), 1000);
 }
@@ -315,7 +316,7 @@ function drawTop() {
       S.layouts.length && 'Open saved workspace', ...S.layouts.map(l => [l.name, () => openLayout(l)]), S.layouts.length && 'Open it full screen', ...S.layouts.map(l => [l.name, () => openLayout(l, true)])]));
     const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], team().length > 1 && ['All windows full screen', () => fullAll()], panels.length && ['Move everything to a new window', popOut]]));
     if (panels.length || team().length > 1) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.push(b, muteButton(), shiftSlider()) }
-    if (panels.length) { const b = btn('Autofit', autofit); b.title = 'Fit everything in this window. Click again for another arrangement.'; acts.push(b) }
+    if (panels.length) { const b = btn('Autofit', autofit); b.title = 'Fit everything in this window. Click again for the next arrangement, or with Shift for the one before.'; acts.push(b) }
     acts.push(...[sav, win, lay].filter(Boolean));
     acts.push(btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', bareScreen));
   }
@@ -567,7 +568,7 @@ function loadPanels(list) {
 }
 function closePanel(p) {
   if (p.dead) return; if (p.solo) return closeHere(); clearTimeout(p.timer); clearTimeout(p.check); p.dead = true; if (clipper?.p === p) closeClipper();
-  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; fitting = { name: '' }; openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
+  p.el.remove(); panels.splice(panels.indexOf(p), 1); if (!panels.length) { arranged = false; fitting = freshFit(); openedLayout = '' } else if (!arranged) tile(); drawSide(); drawTop();
 }
 function fill(p) { p.max = !p.max; raise(p); place(p) }
 /* ---------- autofit ---------- */
@@ -616,25 +617,64 @@ function oneLarge(rs, W, H, main) {
   return best;
 }
 const below = (rs, W, H, main) => turned(oneLarge(rs.map(r => 1 / r), H, W, main)), evenly = (rs, W, H) => biggest([inRows(rs, W, H), inColumns(rs, W, H)]);
+const flipped = (make, way) => (rs, W, H, main) => make(rs, W, H, main).map(b => way === 'l' ? { ...b, l: W - b.l - b.w } : { ...b, t: H - b.t - b.h });
 const FITS = [
-  ['Best fit', (rs, W, H) => {
+  ['best fit', (rs, W, H) => {
     // One large and several small is only better when it covers clearly more.
     const even = evenly(rs, W, H), uneven = rs.length < 9 && rs.length > 2 ? biggest(rs.flatMap((_, i) => [oneLarge(rs, W, H, i), below(rs, W, H, i)])) : even; return covered(uneven) > covered(even) * 1.12 ? uneven : even }],
-  ['One large, the rest beside it', oneLarge],
-  ['One large, the rest below it', below],
-  ['Rows', inRows], ['Columns', inColumns], ['Even grid', inGrid]];
-let fitting = { name: '' };
-const arrangement = name => { const i = panels.indexOf(fitting.main); return (FITS.find(f => f[0] === name)?.[1] || evenly)(panels.map(p => p.ratio || 1), stage.clientWidth, stage.clientHeight, i < 0 ? 0 : i) };
-function tile() { if (panels.length && stage.clientWidth) arrangement(fitting.name).forEach((b, i) => { panels[i].max = false; setBox(panels[i], b) }) }
-/* Each click shows the next arrangement. Those that would look the same for these videos are left out. */
-function autofit() {
-  if (!panels.length || !stage.clientWidth) return; const seen = [], W = stage.clientWidth;
+  ['one large, the rest beside it', oneLarge], ['one large, the rest below it', below],
+  ['rows', inRows], ['columns', inColumns], ['even grid', inGrid],
+  ['one large, the rest on its left', flipped(oneLarge, 'l')], ['one large, the rest above it', flipped(below, 't')]];
+/* Any number of further arrangements: the window is split in two, each part again, and so on until every picture has a
+   place. Every split is random, but from a fixed start, so the same videos always give the same arrangements. */
+function dice(seed) { return () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 } }
+function randomSplit(n, roll, loose) {
+  const order = Array.from({ length: n }, (_, i) => i); for (let i = n - 1; i > 0; i--) { const k = Math.floor(roll() * (i + 1)); [order[i], order[k]] = [order[k], order[i]] }
+  // Loose ones may also have a picture smaller than its place. That gives few videos more variety.
+  const build = list => { if (list.length === 1) return { i: list[0], size: loose && (n === 1 || roll() < .6) ? .4 + roll() * .55 : 1, x: Math.floor(roll() * 3) / 2, y: Math.floor(roll() * 3) / 2 }; const k = 1 + Math.floor(roll() * (list.length - 1)); return { stacked: roll() < .5, a: build(list.slice(0, k)), b: build(list.slice(k)) } };
+  return build(order);
+}
+/* Gives every picture its proportions exactly. The height of a part is always k times its width plus c. */
+const fromSplit = tree => (rs, W, H) => {
+  const out = [], measure = t => {
+    if (!t.a) return { t, k: 1 / rs[t.i], c: 0 }; const a = measure(t.a), b = measure(t.b);
+    if (t.stacked) return { t, a, b, k: a.k + b.k, c: a.c + b.c + GAP }; const k = 1 / (1 / a.k + 1 / b.k); return { t, a, b, k, c: k * (a.c / a.k + b.c / b.k - GAP) };
+  };
+  const put = (m, l, t, w) => {
+    const h = m.k * w + m.c, x = m.t; if (!m.a) { out[x.i] = { l: l + w * (1 - x.size) * x.x, t: t + h * (1 - x.size) * x.y, w: w * x.size, h: h * x.size }; return }
+    if (x.stacked) { put(m.a, l, t, w); put(m.b, l, t + m.a.k * w + m.a.c + GAP, w) } else { const wa = (h - m.a.c) / m.a.k; put(m.a, l, t, wa); put(m.b, l + wa + GAP, t, w - wa - GAP) }
+  };
+  const m = measure(tree), w = Math.min(W - 2 * GAP, (H - 2 * GAP - m.c) / m.k); put(m, (W - w) / 2, (H - m.k * w - m.c) / 2, w); return out;
+};
+/* The first so many arrangements for these pictures, without any that look the same. */
+function arrangements(rs, W, H, main, count) {
+  const seen = new Set(), list = [], unseen = boxes => { const k = boxes.map(b => [b.l, b.t, b.w, b.h].map(x => Math.round(x / W * 50))).join(); return !seen.has(k) && seen.add(k) };
+  for (const [name, make] of FITS) { if (list.length === count) return list; const boxes = make(rs, W, H, main); if (unseen(boxes)) list.push({ name, make, boxes }) }
+  const roll = dice(rs.length), more = [], want = count - list.length;
+  // Those that cover the most come first, as long as no picture gets tiny.
+  const gather = (tries, loose) => { for (let i = 0; i < tries && more.length < want * 4 + 1500; i++) { const make = fromSplit(randomSplit(rs.length, roll, loose)), boxes = make(rs, W, H); if (!boxes.every(b => b.w > 24 && b.h > 24) || !unseen(boxes)) continue;
+    const all = covered(boxes); more.push({ name: '', make, boxes, score: all / W / H + .25 * Math.min(1, Math.min(...boxes.map(b => b.w * b.h)) * rs.length / all) }) } };
+  if (!want) return list; gather(want * 8 + 3000, false); if (more.length < want * 2) gather(want * 40 + 1500, true);
+  // Mirror images, with every picture the same size as in one before, move down the list a little each time.
+  const twins = new Map(); more.sort((a, b) => b.score - a.score).forEach(x => { const k = x.boxes.map(b => Math.round(b.w / W * 25)).join(), n = twins.get(k) || 0; twins.set(k, n + 1); x.score -= n * .05 });
+  return [...list, ...more.sort((a, b) => b.score - a.score).slice(0, want)];
+}
+const freshFit = () => ({ at: -1, n: 0, make: null }), ratios = () => panels.map(p => p.ratio || 1);
+let fitting = freshFit(), plan = null;
+const mainAt = () => Math.max(0, panels.indexOf(fitting.main));
+function tile() {
+  if (!panels.length || !stage.clientWidth) return; if (fitting.n !== panels.length) fitting = freshFit();
+  (fitting.make || evenly)(ratios(), stage.clientWidth, stage.clientHeight, mainAt()).forEach((b, i) => { panels[i].max = false; setBox(panels[i], b) });
+}
+/* Each click shows the next arrangement, and a click with Shift the one before. */
+function autofit(e) {
+  if (!panels.length || !stage.clientWidth) return; const W = stage.clientWidth, H = stage.clientHeight, rs = ratios(), count = S.settings.fits || 6;
   // The large one is the player that was used last.
   fitting = { ...fitting, main: panels.reduce((a, b) => +b.el.style.zIndex > +a.el.style.zIndex ? b : a) };
-  const alike = (a, b) => a.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - b[i][k]) < W * .015)), now = panels.map(boxOf);
-  for (const [name] of FITS) { const boxes = arrangement(name); if (!seen.some(s => alike(s.boxes, boxes))) seen.push({ name, boxes }) }
-  let at = arranged || panels.some(p => p.max) ? 0 : (seen.findIndex(s => s.name === fitting.name) + 1) % seen.length; if (alike(seen[at].boxes, now)) at = (at + 1) % seen.length;
-  fitting.name = seen[at].name; arranged = false; tile(); toast(seen.length > 1 ? `Autofit ${at + 1} of ${seen.length}: ${fitting.name.toLowerCase()}` : 'Fitted to the window');
+  const key = JSON.stringify([W, H, count, mainAt(), rs.map(r => r.toFixed(3))]); if (plan?.key !== key) plan = { key, list: arrangements(rs, W, H, mainAt(), count) };
+  const list = plan.list, n = list.length, by = e?.shiftKey ? -1 : 1, now = panels.map(boxOf), same = boxes => boxes.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - now[i][k]) < W * .01));
+  let at = arranged || fitting.n !== panels.length || panels.some(p => p.max) ? 0 : (Math.max(fitting.at, by < 0 ? 0 : -1) + by + n) % n; if (same(list[at].boxes)) at = (at + by + n) % n;
+  fitting = { ...fitting, at, n: panels.length, make: list[at].make }; arranged = false; tile(); toast(n > 1 ? `Autofit ${at + 1} of ${n}` + (list[at].name && ': ' + list[at].name) : 'Fitted to the window');
 }
 /* Some of the picture always stays where it can be grabbed. */
 const inReach = b => { const W = stage.clientWidth, H = stage.clientHeight; b.l = Math.min(W - 40, Math.max(40 - b.w, b.l)); b.t = Math.min(H - 40, Math.max(40 - b.h, b.t)); return b };
@@ -816,7 +856,21 @@ function controlAll(go) {
 }
 
 function step(p, by) { const n = p.i + by; if (!p.queue || p.dead || n < 0 || n >= p.queue.length) return; p.i = n; p.ref = p.queue[n]; thing(p.ref) ? show(p) : step(p, by) }
-function ended(p, v) { if (v && !v.watched) act('update', { id: v.id, watched: true }); if (!p.solo) step(p, 1) }
+/* A video whose own colors are too strong can be shown with less. It is kept with the video. */
+function tone(p) { const c = item(p.ref.slice(2))?.color ?? 100; p.el.classList.toggle('toned', c !== 100); p.el.style.setProperty('--color', c + '%') }
+const COLORS = [120, 100, 90, 80, 70, 60, 50, 40, 0];
+/* Whether a player repeats: what was chosen on it, or else the setting. A list being played in order moves on instead. */
+const loops = (p, v) => p.loop ?? (!!v && (!p.queue || !!p.solo) && (v.kind === 'gif' || !!S.settings.loop && v.kind !== 'audio'));
+const sawAll = v => { if (v && !item(v.id)?.watched) act('update', { id: v.id, watched: true }) };
+function ended(p, v) {
+  sawAll(v); if (p.dead) return;
+  const f = p.screen.querySelector('iframe'), home = f && new URL(f.src).origin;
+  if (f && loops(p, v)) {
+    const say = x => f.contentWindow.postMessage(JSON.stringify(x), home);
+    if (home === YT) { say({ event: 'command', func: 'seekTo', args: [0, true] }); say({ event: 'command', func: 'playVideo', args: [] }) } else { say({ method: 'setCurrentTime', value: 0 }); say({ method: 'play' }) } return;
+  }
+  if (p.solo) return; if (S.settings.loop && p.queue && p.i === p.queue.length - 1 && v?.kind !== 'audio') p.i = -1; step(p, 1);
+}
 
 function panelMenu(anchor, p, t) {
   const m = p.screen.querySelector('video');
@@ -824,6 +878,7 @@ function panelMenu(anchor, p, t) {
     t.v && !t.v.image && ['Make a clip…', () => openClipper(p)],
     m && [m.loop ? 'Stop repeating' : 'Repeat', () => { p.loop = m.loop = !m.loop }],
     m && ['Speed: ' + m.playbackRate + '×', () => menu(anchor, ['Speed', ...[.25, .5, .75, 1, 1.25, 1.5, 2].map(s => [s + '×', () => { m.playbackRate = s }])])],
+    t.v && t.v.kind !== 'audio' && ['Color: ' + (item(t.v.id)?.color ?? 100) + '%', () => menu(anchor, ['Color of this video', ...COLORS.map(c => [c ? c + '%' + (c === 100 ? ' (as it is)' : '') : 'Black and white', () => act('update', { id: t.v.id, color: c })])])],
     t.v && t.v.url && !t.v.hasFile && p.el.classList.contains('embed') && ['Switch to the app’s player', () => switchPlayer(p)],
     m && m.src.includes('/stream/') && ['Switch to the site’s player', () => { p.force = 'site'; show(p) }],
     p.solo ? ['Open in the workspace', () => { const x = alone(p); closeHere(); go('work'); addPanel(x.ref, { ...x, queue: undefined, i: 0 }) }] : ['Move to another window…', () => sendMenu(anchor, p)],
@@ -845,6 +900,7 @@ function mediaControls(p, m) {
 async function show(p) {
   clearTimeout(p.timer); const t = thing(p.ref), turn = p.turn = (p.turn || 0) + 1; if (!t) return;
   if (clipper?.p === p) closeClipper();
+  tone(p);
   p.el.setAttribute('aria-label', t.title); p.at = undefined; p.el.classList.remove('live', 'embed'); p.soundSet = false; clearTimeout(p.check);
   const at = p.want = p.time, still = p.paused; p.on = still ? false : undefined; p.el.classList.remove('on'); labelPlay(); p.time = 0; p.paused = false;
   const title = el('b', '', (p.queue && !p.solo ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title), more = btn('⋯', () => panelMenu(more, p, t), '', 'More'); title.title = t.title;
@@ -854,7 +910,7 @@ async function show(p) {
     // An old player can still report in after it was replaced; it must not speak for the new one.
     const current = () => p.el.contains(m); m.onplay = () => { m.dataset.began = 1; if (current()) setOn(p, true) }; m.onpause = () => current() && setOn(p, false);
     if (p.sound) { m.volume = p.sound.volume; m.muted = p.sound.muted } m.onvolumechange = () => { p.sound = { volume: m.volume, muted: m.muted }; if (current()) labelPlay() };
-    p.loop ??= t.v.kind === 'gif' && (!p.queue || p.solo); m.loop = p.loop; m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
+    m.loop = loops(p, t.v); let near = false; m.addEventListener('timeupdate', () => { if (m.loop && !near && t.v.kind !== 'gif' && m.currentTime > m.duration - .6) { near = true; if (current()) sawAll(t.v) } }); m.defaultPlaybackRate = m.playbackRate = p.rate; m.onratechange = () => { p.rate = m.playbackRate };
     m.onended = () => ended(p, t.v); m.onerror = () => {
       if (!m.getAttribute('src')) return; if (!src.startsWith('/stream/')) return message(p, t, 'This file won’t play here.');
       // Addresses of streamed videos run out after a while. Ask for a new one, once.
@@ -984,7 +1040,7 @@ async function saveLayout(name) {
   const others = team().filter(w => w.id !== me); collected = []; others.forEach(w => tell('collect', { to: w.id }));
   for (let i = 0; i < 20 && collected.length < others.length; i++) await new Promise(r => setTimeout(r, 50));
   const all = [{ from: me, part: mine.part, ...snapshot() }, ...collected].sort((a, b) => a.part - b.part);
-  const list = all.flatMap((w, screen) => w.panels.map(({ ref, time, paused, sound, loop, rate, rect }) => ({ ref, time, paused, sound, loop, rate, ...rect, screen })));
+  const list = all.flatMap((w, screen) => w.panels.map(({ ref, time, paused, sound, loop, rate, rect }) => ({ ref, time, paused, sound, loop: loop === false ? 'off' : !!loop, rate, ...rect, screen })));
   const real = (await api('desktop').catch(() => ({}))).windows || [];
   const screens = all.map(w => { const r = real.find(x => x.title === titleOf(w.from)); return { ...w.desk, ...(r && { cx: r.l + r.w / 2, cy: r.t + r.h / 2 }) } });
   const done = await act('layout', { name: n, panels: list, screens }); if (done) {
@@ -996,7 +1052,7 @@ async function saveLayout(name) {
 async function openLayout(l, full) {
   const count = Math.max(1, (l.screens || []).length), sets = Array.from({ length: count }, () => []), wins = team();
   go('work');
-  l.panels.forEach(({ ref, time, paused, sound, loop, rate, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, sound, loop, rate, rect: { x, y, w, h } }));
+  l.panels.forEach(({ ref, time, paused, sound, loop, rate, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, sound, loop: loop === 'off' ? false : loop || undefined, rate, rect: { x, y, w, h } }));
   let part = Math.max(...wins.map(w => w.part));
   wins.forEach((w, k) => { if (w.id === me) { [...panels].forEach(closePanel); loadPanels(sets[k] || []); openedLayout = l.id; drawTop(); drawSide() } else tell('load', { to: w.id, panels: sets[k] || [] }) });
   for (let k = wins.length; k < count; k++) await newWindow(sets[k], { as: { n: mine.n, group: mine.group, part: ++part }, bounds: l.screens[k] });
@@ -1255,7 +1311,9 @@ function openSettings() {
   const q = el('select'); q.setAttribute('aria-label', 'Best download quality');
   [[480, '480p'], [720, '720p'], [1080, '1080p'], [2160, '4K']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; q.append(o) });
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
-  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
+  const fits = el('input'); fits.type = 'number'; fits.min = 1; fits.max = 999; fits.className = 'number'; fits.value = S.settings.fits || 6; fits.setAttribute('aria-label', 'Number of Autofit arrangements');
+  fits.onchange = () => { const n = Math.min(999, Math.max(1, Math.round(+fits.value) || 6)); fits.value = n; act('settings', { fits: n }) };
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish', cardColors: 'Let the graphics card change video colors' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -1271,6 +1329,10 @@ function openSettings() {
     el('h3', '', 'Password'), el('p', '', 'This locks the app. It doesn’t encrypt files, so someone using your Windows account could still open downloads from their folder.'), pw,
     el('h3', '', 'Library'), line('Show every item at once, without “Show more”', choice('showAll', [['off', 'Off'], ['on', 'On']], S.settings.showAll ? 'on' : 'off', v => v === 'on')), el('p', '', 'With thousands of items, scrolling and opening sections may get slower.'),
     el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
+    line('Repeat videos when they finish', choice('loop', [['on', 'On'], ['off', 'Off']], S.settings.loop ? 'on' : 'off', v => v === 'on')),
+    line('Let the graphics card change video colors', choice('cardColors', [['on', 'On'], ['off', 'Off']], S.settings.cardColors ? 'on' : 'off', v => v === 'on')),
+    el('p', '', 'Off keeps colors true: no HDR or video enhancement from the card. A change here takes effect once all of the app’s windows are closed and it is opened again.'),
+    line('Number of Autofit arrangements', fits),
     line('Double-click a video to fill the workspace', choice('dblclick', [['on', 'On'], ['off', 'Off']], S.settings.dblclick === false ? 'off' : 'on', v => v === 'on')),
     line('While dragging to another window, show', choice('drag', [['picture', 'The picture'], ['outline', 'A dashed outline']], S.settings.drag || 'picture')),
     el('h3', '', 'Playing videos from websites'), line('Use', who), el('p', '', 'The app’s player shows only the picture, and works with Play all, saved positions and dragging. It takes a few seconds longer to start and needs the download tools. YouTube and Vimeo always use their own.'),
