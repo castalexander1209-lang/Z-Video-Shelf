@@ -731,12 +731,13 @@ async function show(p) {
   // The app's own player: when the site has none, for videos on X, or because the person prefers it. YouTube and Vimeo
   // players already do what the app needs, and music widgets show more than sound.
   const site = r.type === 'embed' ? new URL(r.src).hostname : '', keep = /(^|\.)(youtube\.com|vimeo\.com|spotify\.com|soundcloud\.com|podcasts\.apple\.com)$/.test(site);
-  const own = p.force ? p.force === 'app' : r.type === 'none' || site === 'platform.twitter.com' || (S.settings.player === 'app' && !keep);
+  const own = p.force ? p.force === 'app' : r.type === 'none' || site === 'platform.twitter.com' || site === 'embed.reddit.com' || (S.settings.player === 'app' && !keep);
   if (own && r.type !== 'media' && S.tools.ready) {
     if (!p.dead && turn === p.turn) p.screen.replaceChildren(el('div', 'msg', 'Finding the video…'));
     try { r = await api('stream', { id: t.v.id, fresh: !!p.fresh }); p.fresh = false } catch (e) { why = e.message }
   }
   if (p.dead || turn !== p.turn) return;
+  if (r.kind && t.v.kind !== r.kind) { t.v.kind = r.kind; refresh().catch(() => { }) }
   if (r.type === 'media') return local(r.src);
   if (r.type === 'none') return message(p, t, S.tools.ready ? 'The app couldn’t play this link. ' + why : 'The app couldn’t find this site’s player. With the download tools, it can usually play the video itself.');
   const src = new URL(r.src), f = el('iframe'), shield = el('div', 'shield'); f.title = t.title; shield.title = 'Drag to move. Click to use the player.';
@@ -749,9 +750,10 @@ async function show(p) {
   }
   if (src.origin === YT) f.onload = () => f.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', YT);
   // Posts and music players have no fixed shape; short videos are tall.
-  setRatio(p, /platform\.twitter|soundcloud|spotify|podcasts\.apple|mixcloud|instagram/.test(src.hostname) ? null : /tiktok/.test(src.hostname) || /\/shorts\//.test(t.v.url) ? 9 / 16 : 16 / 9);
+  setRatio(p, /platform\.twitter|embed\.reddit|soundcloud|spotify|podcasts\.apple|mixcloud|instagram/.test(src.hostname) ? null : /tiktok/.test(src.hostname) || /\/shorts\//.test(t.v.url) ? 9 / 16 : 16 / 9);
   f.src = src.href; p.screen.replaceChildren(f, shield); p.el.classList.add('embed', 'live');
   if (src.hostname === 'platform.twitter.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? X hides some posts, such as age-restricted ones, from other apps.') }, 6000);
+  if (src.hostname === 'embed.reddit.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? Reddit hides some posts from other apps.' + (why ? ' ' + why : '')) }, 6000);
 }
 addEventListener('message', e => {
   if (e.origin === 'https://platform.twitter.com' && /rendered|resize/.test(JSON.stringify(e.data))) { const p = panels.find(p => p.screen.querySelector('iframe')?.contentWindow === e.source); if (p) { clearTimeout(p.timer); p.screen.querySelector('.xnote')?.remove() } return }
@@ -777,7 +779,7 @@ addEventListener('message', e => {
 });
 function xNote(p, t, text) {
   if (p.screen.querySelector('.xnote')) return; const n = el('div', 'xnote', text);
-  n.append(btn('Open on X', () => window.open(t.v.url, '_blank', 'noopener'), ''), btn('Try downloading it', () => download(t.v), ''), btn('Dismiss', () => n.remove(), '')); p.screen.append(n);
+  n.append(btn('Open the website', () => window.open(t.v.url, '_blank', 'noopener'), ''), btn('Try downloading it', () => download(t.v), ''), btn('Dismiss', () => n.remove(), '')); p.screen.append(n);
 }
 function message(p, t, text) {
   const m = el('div', 'msg', text), r = el('div');

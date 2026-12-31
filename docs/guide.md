@@ -8,7 +8,7 @@
 
 If a card has no picture or title, choose **Try again**, or fill it in with **Edit**. 
 
-**X posts** show text at first; pictures appear once the download tools are installed. X keeps some posts from other apps, such as private and age-restricted ones. Those can't be previewed or played here, but **Open on X** opens them.
+**X posts** show text at first; pictures appear once the download tools are installed. X keeps some posts from other apps, such as private and age-restricted ones. Those can't be previewed or played here, but **Open the website** opens them. The same goes for some Reddit posts.
 
 ## Finding and organizing
 

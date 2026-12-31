@@ -71,6 +71,17 @@ class Players(unittest.TestCase):
         self.assertIn("/embed/dQw4w9WgXcQ", z.known_embed("https://youtu.be/dQw4w9WgXcQ"))
         self.assertIsNone(z.known_embed("https://example.com/watch/5"))
 
+    def test_reddit(self):
+        post = "https://www.reddit.com/r/videos/comments/abc123/a_nice_day/?utm=1"
+        self.assertEqual(z.known_embed(post), "https://embed.reddit.com/r/videos/comments/abc123/a_nice_day/?embed=true")
+        self.assertEqual(z.same_key(post), z.same_key("https://old.reddit.com/comments/abc123"))
+        self.assertTrue(z.reddit_short("https://www.reddit.com/r/videos/s/XyZ12"))
+        self.assertFalse(z.reddit_short(post) or z.reddit_post("https://notreddit.com/r/a/comments/b"))
+        real, z.get_text = z.get_text, lambda url: (_ for _ in ()).throw(OSError())
+        self.addCleanup(setattr, z, "get_text", real)
+        info = z.lookup(post)
+        self.assertEqual((info["title"], info["author"]), ("A nice day", "r/videos"))
+
     def test_added_from_a_file(self):
         good = {"players": [{"pattern": r"(?:www\.)?example\.com/watch/(\d+)", "embed": "https://example.com/e/%s"}]}
         self.assertEqual(z.do_players({"text": json.dumps(good)}), {"count": 1})
@@ -94,6 +105,20 @@ class Players(unittest.TestCase):
         for page, found in pages.items():
             z.get_text = lambda url, page=page: (page, "https://www.example.com/watch/5")
             self.assertEqual(z.page_embed("https://www.example.com/watch/5"), found)
+
+    def test_audio_pages(self):
+        page = """<title>Site</title><div class="jp-title" aria-label="title">Rain &amp; wind</div>
+            <div class="jp-description"><p>An hour<br>of weather</p></div>
+            <script>$("#p").jPlayer({ready:function(){$(this).jPlayer("setMedia",{m4a: "https://media.example.net/sounds/ab12.m4a"})}})</script>"""
+        self.assertEqual(z.page_audio(page, "https://example.net/u/ann/rain"), "https://media.example.net/sounds/ab12.m4a")
+        self.assertIsNone(z.page_audio(page + "<video src='a.mp4'></video>", "https://example.net/"))
+        self.assertIsNone(z.page_audio("<p>nothing: here</p>", "https://example.net/"))
+        real = z.get_text
+        self.addCleanup(setattr, z, "get_text", real)
+        z.get_text = lambda url: (page, url)
+        info = z.lookup("https://example.net/u/ann/rain")
+        self.assertEqual((info["title"], info["description"], info["author"], info["kind"]),
+                         ("Rain & wind", "An hour\nof weather", "ann", "audio"))
 
     def test_segmented_video_goes_through_the_app(self):
         stream = {"token": "t", "urls": ["https://a.com/v/main.m3u8"]}

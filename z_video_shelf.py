@@ -82,8 +82,12 @@ def load():
             db["settings"] = settings
             db["items"] = [dict(ITEM, **v) for v in db["items"]]
             for v in db["items"]:
-                if x_id(v["url"]) and v["status"] == "failed":
-                    v["status"] = "pending"  # X posts are worth another try after an update
+                if v["status"] == "failed" and (x_id(v["url"]) or reddit_post(v["url"]) or reddit_short(v["url"])):
+                    v["status"] = "pending"  # these are worth another try after an update
+                name = v["title"].strip().lower()
+                if v["url"] and not v["clipOf"] and (name in (v["site"], "www." + v["site"]) or re.match(r"reddit (?:-|\u2013)", name)):
+                    # Only the site's own name was found before.
+                    v["title"], v["status"] = "", "pending"
         except (ValueError, OSError, AttributeError, TypeError):
             # Never overwrite a list we could not read.
             os.replace(DB, DB + ".unreadable-" + time.strftime("%Y%m%d-%H%M%S"))
@@ -239,12 +243,29 @@ def x_id(url):
     return None
 
 
+def reddit_post(url):
+    """The path of a Reddit post, such as r/videos/comments/abc123/a_title."""
+    if re.search(r"(?:^|\.)reddit(?:media)?\.com$", host_of(url)):
+        m = re.match(r"/((?:(?:r|user|u)/[^/]+/)?comments/\w+(?:/[^/]+)?)", urllib.parse.urlsplit(url).path)
+        return m and m.group(1)
+    return None
+
+
+def reddit_short(url):
+    """Share links and redd.it links only lead to a post; they don't say which."""
+    host, path = host_of(url), urllib.parse.urlsplit(url).path
+    return bool(re.fullmatch(r"redd\.it|v\.redd\.it", host) or
+                (re.search(r"(?:^|\.)reddit\.com$", host) and re.match(r"/(?:r|u|user)/[^/]+/s/\w+", path)))
+
+
 def same_key(url):
     vid = youtube_id(url)
     if vid:
         return "yt:" + vid
     if x_id(url):
         return "x:" + x_id(url)
+    if reddit_post(url):
+        return "reddit:" + re.search(r"comments/(\w+)", reddit_post(url)).group(1)
     p = urllib.parse.urlsplit(url)
     return host_of(url) + p.path.rstrip("/") + ("?" + p.query if p.query else "")
 
@@ -275,6 +296,16 @@ def get(url, limit=4_000_000):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.8"})
     with urllib.request.urlopen(req, timeout=15) as r:
         return r.read(limit), r.headers.get_content_charset() or "utf-8", r.geturl()
+
+
+def leads_to(url):
+    """Where a short link ends up, even if that page then refuses to open."""
+    try:
+        return get(url, 1)[2]
+    except urllib.error.HTTPError as e:
+        return e.geturl() or url
+    except Exception:
+        return url
 
 
 def get_text(url):
@@ -375,6 +406,16 @@ def lookup(url):
         if who and who.group(1).lower() != "i":
             fill(author="@" + who.group(1), title="Post by @" + who.group(1))
         return info
+    if reddit_short(url):
+        url = leads_to(url)
+        host, quoted = host_of(url), urllib.parse.quote(url, safe="")
+    if reddit_post(url):
+        from_oembed("https://www.reddit.com/oembed?url=" + quoted)
+        # Reddit often turns apps away. The link itself still names the community and the post.
+        m = re.match(r"(?:(r|u|user)/([^/]+)/)?comments/\w+(?:/([^/]+))?", reddit_post(url))
+        words = urllib.parse.unquote(m.group(3) or "").replace("_", " ").strip()
+        fill(title=words[:1].upper() + words[1:], author="%s/%s" % ("r" if m.group(1) == "r" else "u", m.group(2)) if m.group(2) else "")
+        return info
     if host == "vimeo.com":
         from_oembed("https://vimeo.com/api/oembed.json?url=" + quoted)
     elif host.endswith("tiktok.com"):
@@ -385,6 +426,11 @@ def lookup(url):
             text, final = get_text(url)
             page = PageInfo()
             page.feed(text)
+            if page_audio(text, final):
+                info["kind"] = "audio"
+                fill(**player_labels(text))
+                who = re.match(r"/(?:u|user|users)/([^/]+)/", urllib.parse.urlsplit(url).path)
+                fill(author=urllib.parse.unquote(who.group(1)) if who else "")
             image = page.first("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src")
             fill(title=page.first("og:title", "twitter:title"),
                  description=page.first("og:description", "twitter:description", "description"),
@@ -450,7 +496,7 @@ def fetch_preview(vid):
             if not info["image"]:
                 try:
                     more = ask_downloader(url)
-                    info = {k: info[k] or more.get(k, "") for k in info}
+                    info.update({k: info[k] or more.get(k, "") for k in ("title", "description", "author", "image")})
                 except Exception:
                     pass
         if info.get("image"):
@@ -463,6 +509,8 @@ def fetch_preview(vid):
         for k in ("title", "description", "author"):
             v[k] = v[k] or info.get(k, "")
         v["thumb"] = v["thumb"] or thumb
+        if info.get("kind"):
+            v["kind"] = info["kind"]
         v["status"] = "ready" if v["title"] or v["thumb"] else "failed"
         save()
 
@@ -526,6 +574,8 @@ def known_embed(url):
     yt = youtube_id(url)
     if yt:
         return "https://www.youtube.com/embed/%s?enablejsapi=1" % yt
+    if reddit_post(url):
+        return "https://embed.reddit.com/%s/?embed=true" % reddit_post(url)
     if host_of(url).endswith("soundcloud.com"):
         return "https://w.soundcloud.com/player/?visual=true&url=" + urllib.parse.quote(url, safe="")
     if re.search(r"(?:^|\.)facebook\.com$", host_of(url)) and re.search(r"/(?:videos?|watch|reel)\b", url):
@@ -590,7 +640,8 @@ def do_stream(body):
     try:
         r = subprocess.run([tool("yt-dlp"), "--ignore-config", "--no-warnings", "--no-playlist", "--playlist-items", "1",
                             "--socket-timeout", "20", "--encoding", "utf-8", "-S", "res:%d,vcodec:h264,proto:https" % quality,
-                            "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J", "--", url],
+                            "-f", "b[ext=mp4]%s/b%s/b[protocol^=m3u8]/bv[protocol^=m3u8]/ba%s" % (ok, ok, ok), "-J", "--",
+                            leads_to(url) if reddit_short(url) and "v.redd.it" not in url else url],
                            capture_output=True, stdin=subprocess.DEVNULL, timeout=75, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise Problem("The site took too long to answer.")
@@ -601,6 +652,8 @@ def do_stream(body):
         d = (d.get("entries") or [d])[0]
         d = (d.get("requested_downloads") or [d])[0]
         source = d["url"]
+        if d.get("acodec") in (None, "none") and "m3u8" in str(d.get("protocol")) and d.get("manifest_url"):
+            source = d["manifest_url"]  # picture and sound are separate here, and only this list has both
     except (ValueError, KeyError, TypeError, IndexError):
         lines = [l[6:].strip() for l in r.stderr.decode("utf-8", "replace").splitlines() if l.startswith("ERROR:")]
         raise Problem(friendly_error(url, lines[-1] if lines else "No video was found on that page."))
@@ -621,6 +674,11 @@ def friendly_error(url, text):
         return "X only shows this post to people who are signed in."
     if x_id(url) and "No video" in text:
         return "There is no video in this post."
+    if reddit_post(url) or reddit_short(url):
+        if "No media" in text:
+            return "There is no video in this post."
+        if re.search(r"authenticat|log.?in|Private|Quarantined|403|IP address", text, re.I):
+            return "Reddit didn't let the app read this post. It may need you to be signed in."
     return text[:400]
 
 
@@ -647,6 +705,31 @@ def rewrite_playlist(text, base, stream):
             line = local(line.strip())
         out.append(line)
     return "\n".join(out) + "\n"
+
+
+def page_audio(text, base):
+    """The sound file of a page that is about one recording, or None."""
+    if re.search(r"<video\b|og:video|\bm4v\s*:", text, re.I):
+        return None
+    plain, end = html.unescape(text).replace("\\/", "/"), r"\.(?:m4a|mp3|aac|ogg|oga|opus|wav|flac)(?:\?[^\"'\s<>]*)?"
+    for pattern in (r"<(?:audio|source)\b[^>]*?\bsrc=[\"']([^\"']+%s)[\"']" % end,
+                    # Players set up by a script list their files as  m4a: "https://..."
+                    r"\b(?:m4a|mp3|oga|ogg|wav|flac|audio|file|src)[\"']?\s*:\s*[\"']((?:https?:)?//[^\"'\s]+%s)[\"']" % end,
+                    r"og:audio(?::secure_url|:url)?[\"'][^>]*?content=[\"']([^\"']+)"):
+        m = re.search(pattern, plain, re.I)
+        if m:
+            found = urllib.parse.urljoin(base, m.group(1))
+            return found if re.match(r"https?://", found) else None
+    return None
+
+
+def player_labels(text):
+    """Title and description as jPlayer, a common audio player, labels them on the page."""
+    def inside(name):
+        m = re.search(r"""<(\w+)[^>]*(?:class=["'][^"']*\bjp-%s\b|aria-label=["']%s["'])[^>]*>(.*?)</\1>""" % (name, name), text, re.S | re.I)
+        words = re.sub(r"<br\s*/?>|</p>", "\n", m.group(2), flags=re.I) if m else ""
+        return html.unescape(re.sub(r"<[^>]+>", "", words)).strip()
+    return {"title": re.sub(r"\s+", " ", inside("title")), "description": inside("description")}
 
 
 def framing_blocked(url):
@@ -676,8 +759,8 @@ def do_player(body):
         return {"type": "media", "src": url}
     if not src:
         try:
-            src = known_embed(url)
-            if not src:
+            src = known_embed(leads_to(url) if reddit_short(url) else url)
+            if not src and not reddit_short(url):
                 src = page_embed(url)
                 if src and framing_blocked(src):
                     src = None
@@ -687,6 +770,20 @@ def do_player(body):
             with lock:
                 v["embed"] = src
                 save()
+    if not src and not reddit_short(url):
+        try:
+            text, final = get_text(url)
+            sound = page_audio(text, final)
+        except Exception:
+            sound = None
+        if sound:
+            token = uuid.uuid4().hex
+            with lock:
+                streams[token] = {"urls": [sound], "headers": {"User-Agent": UA, "Referer": final}}
+                if v["kind"] != "audio":
+                    v["kind"] = "audio"
+                    save()
+            return {"type": "media", "kind": "audio", "src": "/stream/%s/0" % token}
     if not src:
         return {"type": "none"}
     path = urllib.parse.urlsplit(src).path.lower()

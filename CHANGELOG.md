@@ -1,5 +1,10 @@
 # What changed
 
+## 1.5.1
+
+- Links to pages with an audio recording play in the app, without the download tools, and are listed under Audio
+- Reddit posts, share links and v.redd.it videos
+
 ## 1.5.0
 
 - Play all and clicking a video go by what the video is really doing, and a video that gets stuck is loaded again where it was. Players the buttons can't reach say so, with a button to switch them
