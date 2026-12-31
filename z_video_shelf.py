@@ -1,6 +1,6 @@
 """Z Video Shelf - your own shelf for videos, audio and photos.
 
-Runs only on this computer, using only what comes with Python 3.8+.
+Runs only on this computer, using only what comes with Python 3.9+.
 Your list, thumbnails and downloads live in the ".z-video-shelf" folder in your
 user folder, so this program can be replaced without losing anything.
 """

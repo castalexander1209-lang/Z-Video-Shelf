@@ -21,7 +21,7 @@ Your own shelf for videos, audio and photos. Paste links and get cards you can c
 
 ## Install (Windows)
 
-1. Install [Python](https://www.python.org/downloads/) 3.8 or newer if you don't have it. Tick **Add python.exe to PATH** during setup.
+1. Install [Python](https://www.python.org/downloads/) 3.9 or newer if you don't have it. Tick **Add python.exe to PATH** during setup.
 2. [Download the app](https://github.com/castalexander1209-lang/Z-Video-Shelf/archive/refs/heads/main.zip), right-click the zip and choose **Extract All**.
 3. Put the extracted folder somewhere permanent. The desktop shortcut will point to it.
 4. Double-click **Set up Z Video Shelf.bat**. It adds the shortcut and opens the app.
