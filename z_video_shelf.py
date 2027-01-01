@@ -2871,7 +2871,7 @@ class Taskbar:
                     if not (front not in ours and on_top(front)):  # the taskbar and such cover nothing
                         for h in front_ones:
                             if on_top(h):
-                                put(h, -2 if front in ours else front)
+                                put(h, -2 if h == front else front)
                     if front in ours:
                         front_ones = set()
                     continue
