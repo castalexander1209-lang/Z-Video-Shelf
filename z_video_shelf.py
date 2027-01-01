@@ -55,7 +55,10 @@ REPO = "castalexander1209-lang/Z-Video-Shelf"
 NO_WINDOW = 0x08000000 if WINDOWS else 0
 
 lock = threading.RLock()
+# Each profile is a library of its own. Everything in the lists says which one it is in, and "folders" are those of
+# the profile in use. The first one has no id, so a library from before there were profiles is all in it.
 db = {"version": 3, "items": [], "playlists": [], "layouts": [], "folders": [],
+      "profile": "", "profiles": [{"id": "", "name": "Main", "folders": []}],
       "settings": {"downloadDir": os.path.join(BASE, "downloads"), "quality": 1080}}
 trash = {}
 serving = []  # filled in once start-up is done
@@ -112,6 +115,8 @@ def load():
                 break
             except (OSError, ValueError, KeyError):
                 pass
+    for v in everything():
+        v.setdefault("profile", "")
     used = {v["thumb"] for v in db["items"]}
     for name in os.listdir(THUMBS):
         if name not in used:
@@ -121,8 +126,19 @@ def load():
 changes = [0]  # goes up with every save, so open windows know when a phone changed something
 
 
+def everything():
+    return db["items"] + db["playlists"] + db["layouts"]
+
+
+def mine(where):
+    """What the profile in use has."""
+    return [v for v in db[where] if v.get("profile", "") == db["profile"]]
+
+
 def save():
     changes[0] += 1
+    for v in everything():
+        v.setdefault("profile", db["profile"])  # new things belong to the profile in use
     tmp = DB + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=1)
@@ -1232,7 +1248,7 @@ def do_clip(body):
             raise Problem("Download this first, then make clips from it.")
         v = dict(ITEM, id=uuid.uuid4().hex, url=src["url"], site=src["site"], author=src["author"], kind=src["kind"],
                  title=str(body.get("title", "")).strip()[:200] or src["title"] + " (clip)", tags=list(src["tags"]),
-                 added=int(time.time()), clipOf=src["id"], start=start, end=end,
+                 added=int(time.time()), clipOf=src["id"], start=start, end=end, profile=src.get("profile", ""),
                  thumb=src["thumb"] if src["kind"] == "audio" else "")
         start_clip(v)
         db["items"].insert(0, v)
@@ -1452,7 +1468,7 @@ def add_files(paths, linked, playlist=None, names=None):
     """Make cards for files. A linked file stays where it is and is never deleted by the app."""
     added, dupes, skipped = [], 0, []
     with lock:
-        have = {os.path.normcase(v["file"]) for v in db["items"] if v["file"]}
+        have = {os.path.normcase(v["file"]) for v in mine("items") if v["file"]}
         for path in paths:
             name = (names or {}).get(path) or os.path.basename(path)
             kind = FILE_KINDS.get(os.path.splitext(path)[1].lower())
@@ -1501,7 +1517,7 @@ def do_add(body):
     links = parse_links(str(body.get("text", "")))
     added, dupes = [], 0
     with lock:
-        seen = {same_key(v["url"]) for v in db["items"] if not v["clipOf"]}
+        seen = {same_key(v["url"]) for v in mine("items") if not v["clipOf"]}
         for url, note in links:
             key = same_key(url)
             if key in seen:
@@ -1518,6 +1534,44 @@ def do_add(body):
     for v in added:
         pool.submit(fetch_preview, v["id"])
     return {"added": len(added), "duplicates": dupes}
+
+
+def do_add_image(body):
+    """Keep a copy of a picture that was dragged in from a web page."""
+    src, name = str(body.get("src", "")), ""
+    web = bool(re.match(r"https?://", src, re.I))
+    if web:
+        with lock:
+            have = next((v for v in mine("items") if v["url"] and same_key(v["url"]) == same_key(src)), None)
+        if have:
+            return {"added": 0, "duplicates": 1, "skipped": [], "ids": [have["id"]]}
+        name = os.path.splitext(urllib.parse.unquote(urllib.parse.urlsplit(src).path).rsplit("/", 1)[-1])[0]
+    try:
+        if web:
+            data = get(src, 100_000_000)[0]
+        else:
+            data = base64.b64decode(re.fullmatch(r"data:image/[\w.+-]+;base64,(.+)", src, re.S).group(1))
+    except Exception:
+        raise Problem("That website didn't give the app the picture. Save it to your computer, then drop the file here.")
+    ext = image_type(data)
+    if not ext:
+        raise Problem("That isn't a kind of picture the app can keep.")
+    title = re.sub(r"\s+", " ", str(body.get("title") or "")).strip()[:200] or name or "Picture"
+    folder = db["settings"]["downloadDir"]
+    os.makedirs(folder, exist_ok=True)
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", title)[:90].strip(" .") or "Picture"
+    path = os.path.join(folder, "%s [zv-%s].%s" % (stem, uuid.uuid4().hex[:12], ext))
+    with open(path, "wb") as f:
+        f.write(data)
+    with lock:
+        result = add_files([path], False, body.get("playlist") or None)
+        for vid in result["ids"]:
+            v = find(vid)
+            v["title"] = title
+            if web:
+                v["url"], v["site"] = src, host_of(src)
+        save()
+    return result
 
 
 def clean_tags(tags):
@@ -1663,7 +1717,7 @@ def do_layout(body):
     if not panels:
         raise Problem("There is nothing in the workspace to save.")
     with lock:
-        same = next((l for l in db["layouts"] if l["name"].lower() == name.lower()), None)
+        same = next((l for l in mine("layouts") if l["name"].lower() == name.lower()), None)
         if same:
             same.update(panels=panels, screens=screens)
             saved = same
@@ -1678,7 +1732,7 @@ def do_rename_layout(body):
     name = named(body)
     with lock:
         l = find(body.get("id"), "layouts")
-        if any(o is not l and o["name"].lower() == name.lower() for o in db["layouts"]):
+        if any(o is not l and o["name"].lower() == name.lower() for o in mine("layouts")):
             raise Problem("Another saved workspace already has that name.")
         l["name"] = name
         save()
@@ -1688,6 +1742,54 @@ def do_rename_layout(body):
 def do_delete_layout(body):
     with lock:
         db["layouts"].remove(find(body.get("id"), "layouts"))
+        save()
+    return {"ok": True}
+
+
+def do_profile(body):
+    """Switch to a profile, or make, rename or delete one, or move items to one."""
+    with lock:
+        def profile(pid):
+            hit = next((p for p in db["profiles"] if p["id"] == pid), None)
+            if not hit:
+                raise Problem("That profile no longer exists.")
+            return hit
+
+        what = body.get("do")
+        if what in ("new", "rename"):
+            name = named(body)
+            if any(p["name"].lower() == name.lower() and (what == "new" or p["id"] != body.get("id")) for p in db["profiles"]):
+                raise Problem("Another profile already has that name.")
+        if what == "rename":
+            profile(body.get("id"))["name"] = name
+        elif what == "delete":
+            p = profile(body.get("id"))
+            if p["id"] == db["profile"]:
+                raise Problem("Switch to another profile first.")
+            if any(v.get("profile", "") == p["id"] for v in db["items"]):
+                raise Problem("That profile still has items in it. Move or remove them first.")
+            for k in ("playlists", "layouts"):
+                db[k] = [v for v in db[k] if v.get("profile", "") != p["id"]]
+            db["profiles"].remove(p)
+        elif what == "move":
+            to, ids = profile(body.get("id"))["id"], set(body.get("ids", []))
+            ids |= {v["id"] for v in db["items"] if v["clipOf"] in ids}  # clips go with their video
+            for v in db["items"]:
+                if v["id"] in ids:
+                    v["profile"] = to
+            for p in db["playlists"]:
+                if p.get("profile", "") != to:
+                    p["refs"] = [r for r in p["refs"] if r[2:] not in ids]
+        else:
+            if what == "new":
+                to = {"id": uuid.uuid4().hex, "name": name, "folders": []}
+                db["profiles"].append(to)
+            else:
+                to = profile(body.get("id"))
+            if to["id"] != db["profile"]:
+                save()  # anything new still belongs to the one being left
+                profile(db["profile"])["folders"] = db["folders"]
+                db["folders"], db["profile"] = list(to.get("folders", [])), to["id"]
         save()
     return {"ok": True}
 
@@ -1771,9 +1873,10 @@ def do_handoff(body):
 def do_state(body):
     with lock:
         items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]), image=is_image(v))
-                 for v in db["items"]]
+                 for v in mine("items")]
         # Copied as text while locked, so nothing changes halfway through sending it.
-        return json.loads(json.dumps({"items": items, "playlists": db["playlists"], "layouts": db["layouts"], "folders": db["folders"],
+        return json.loads(json.dumps({"items": items, "playlists": mine("playlists"), "layouts": mine("layouts"), "folders": db["folders"],
+                "profile": db["profile"], "profiles": [{"id": p["id"], "name": p["name"]} for p in db["profiles"]],
                 "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
                 "version": current_version(), "phone": dict(phone, on=bool(db["settings"].get("phone")), host=(db["settings"].get("phone") or {}).get("host", ""),
                                                            installed=bool(tailscale()), startup=WINDOWS and os.path.exists(startup_shortcut())), "players": len(extra_players()), "signin": signin_ready() and db["settings"]["signin"] or "off", "hasPassword": bool(password_record().get("hash"))}))
@@ -1886,7 +1989,7 @@ PHONE_PORT = 8443
 phone = {"busy": False, "visit": "", "error": ""}
 phone_command = []
 PHONE_MAY = {"state", "add", "update", "retry", "delete", "restore", "player", "stream", "download", "cancel", "delete-file",
-             "looked", "scan", "photo-thumb", "playlist", "delete-playlist", "lock"}
+             "looked", "scan", "photo-thumb", "playlist", "delete-playlist", "profile", "lock"}
 
 
 def tailscale():
@@ -2098,12 +2201,12 @@ def do_opening(body):
 
 PUBLIC = {"/api/setup": do_setup, "/api/login": do_login, "/api/opening": do_opening}
 ACTIONS = {"/api/" + k: f for k, f in {
-    "state": do_state, "add": do_add, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
+    "state": do_state, "add": do_add, "add-image": do_add_image, "update": do_update, "tag": do_tag, "retry": do_retry, "delete": do_delete,
     "restore": do_restore, "player": do_player, "stream": do_stream, "signin": do_signin, "signin-check": do_signin_check, "looked": do_looked, "phone": do_phone, "startup": do_startup, "quit": do_quit, "close-window": lambda body: do_close_window(body), "spread": lambda body: do_spread(body), "desktop": lambda body: do_desktop(body), "tools": do_tools, "download": do_download, "cancel": do_cancel,
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
-    "delete-playlist": do_delete_playlist, "layout": do_layout, "delete-layout": do_delete_layout, "rename-layout": do_rename_layout,
+    "delete-playlist": do_delete_playlist, "profile": do_profile, "layout": do_layout, "delete-layout": do_delete_layout, "rename-layout": do_rename_layout,
     "settings": do_settings, "open-downloads": do_open_downloads, "import": do_import, "window": do_window, "handoff": do_handoff,
     "password": do_password, "lock": do_lock}.items()}
 

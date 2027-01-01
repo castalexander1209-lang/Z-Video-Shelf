@@ -2,6 +2,8 @@
 
 ## Adding things
 
+**From a web page:** drag a picture from your browser onto the app, which keeps its own copy. Dragging a link adds the link.
+
 **From your computer:** click **+ Add new**, then **Choose videos, audio or photos**. These files stay where they are, and the app never deletes them. You can also drop files anywhere on the app. It then saves its own copy in the downloads folder, because the browser doesn't tell it where the original is.
 
 **From links:** click **+ Add new** and paste links, or use **Read links from a file** to read them from a text file. The file is never changed. Other words on the same line as a link are kept as a note, and links you already have are skipped. If you add links while looking at a playlist, they go into that playlist too.
@@ -9,6 +11,10 @@
 If a card has no picture or title, choose **Try again**, or fill it in with **Edit**. 
 
 **X posts** show text at first; pictures appear once the download tools are installed. X keeps some posts from other apps, such as private and age-restricted ones. Those can't be previewed or played here, but **Open the website** opens them. The same goes for some Reddit posts.
+
+## Profiles
+
+A profile is a library of its own, with its own items, playlists, tags, photo folders and saved workspaces. The button under the app's name shows the one in use. Click it to switch, add or rename. To move items to another profile, use **More** on a card, or **Select** and then **Move to profile**. Settings and the password are the same for all of them, so a profile does not hide anything from someone who can open the app.
 
 ## Finding and organizing
 

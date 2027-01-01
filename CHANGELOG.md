@@ -1,5 +1,12 @@
 # What changed
 
+## 1.13.0
+
+- Profiles: separate libraries, each with its own items, playlists, tags, photo folders and saved workspaces. The button at the top of the side menu switches, adds and renames them. Everything from before is in the first one
+- Items can be moved to another profile, one by one or several at once
+- Pictures can be dragged in from a web page in any browser. The app keeps its own copy. Links can be dragged in too
+- Files dropped on the workspace are added again
+
 ## 1.12.0
 
 - The browser draws every video itself, instead of leaving some to the graphics card, which could make their colors far too strong. **Settings > Let the graphics card change video colors** brings that back. Close all the app's windows once after updating

@@ -187,6 +187,56 @@ class Reopening(unittest.TestCase):
         self.assertIn("a phone", z.sessions)
 
 
+class Profiles(unittest.TestCase):
+    def test_each_has_its_own_library(self):
+        kept = json.loads(json.dumps(z.db))
+        self.addCleanup(lambda: (z.db.clear(), z.db.update(kept)))
+        real, z.fetch_preview = z.fetch_preview, lambda vid: None
+        self.addCleanup(setattr, z, "fetch_preview", real)
+        z.db.update(items=[dict(z.ITEM, id="a" * 32, url="https://example.com/1", title="Old")], playlists=[{"id": "b" * 32, "name": "P", "refs": ["v:" + "a" * 32]}], layouts=[], folders=["/one"])
+        z.save()
+        names = lambda: [v["url"][-1] for v in z.do_state({})["items"]]
+        z.do_profile({"do": "rename", "id": "", "name": "First"})
+        with self.assertRaises(z.Problem):
+            z.do_profile({"do": "new", "name": "first"})
+        z.do_profile({"do": "new", "name": "Second"})
+        state = z.do_state({})
+        second = state["profile"]
+        self.assertEqual((state["items"], state["playlists"], state["folders"]), ([], [], []))
+        self.assertEqual(z.do_add({"text": "https://example.com/1 https://example.com/2"})["added"], 2)
+        with self.assertRaises(z.Problem):
+            z.do_profile({"do": "delete", "id": second})
+        z.do_profile({"id": ""})
+        self.assertEqual((names(), z.do_state({})["folders"]), (["1"], ["/one"]))
+        with self.assertRaises(z.Problem):
+            z.do_profile({"do": "delete", "id": second})
+        z.do_profile({"do": "move", "id": second, "ids": ["a" * 32]})
+        self.assertEqual((names(), z.do_state({})["playlists"][0]["refs"]), ([], []))
+        z.do_profile({"id": second})
+        self.assertEqual(len(names()), 3)
+
+
+class WebPictures(unittest.TestCase):
+    def test_keeps_a_copy(self):
+        kept = json.loads(json.dumps(z.db))
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(lambda: (z.db.clear(), z.db.update(kept)))
+        z.db["settings"]["downloadDir"] = folder
+        png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+        real, z.get = z.get, lambda url, limit=0: (png if "page" not in url else b"<html>", "utf-8", url)
+        self.addCleanup(setattr, z, "get", real)
+        src = "https://example.com/pics/A%20cat.jpg?w=900"
+        v = z.find(z.do_add_image({"src": src})["ids"][0])
+        self.assertEqual((v["title"], v["url"], v["kind"], os.path.splitext(v["file"])[1]), ("A cat", src, "photo", ".png"))
+        self.assertEqual(z.do_add_image({"src": src})["duplicates"], 1)
+        v = z.find(z.do_add_image({"src": "data:image/png;base64," + z.base64.b64encode(png).decode(), "title": 'a/b: "c"'})["ids"][0])
+        self.assertEqual((v["title"], v["url"], os.path.dirname(v["file"])), ('a/b: "c"', "", folder))
+        for bad in ("https://example.com/page", "file:///etc/passwd", "data:text/html,x", ""):
+            with self.assertRaises(z.Problem):
+                z.do_add_image({"src": bad})
+
+
 class Monitors(unittest.TestCase):
     LEFT, RIGHT = (0, 0, 1920, 1080), (1920, 0, 4480, 1440)
 

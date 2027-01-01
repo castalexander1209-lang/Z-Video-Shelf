@@ -21,9 +21,9 @@ const act = async (name, body) => { try { const d = await api(name, body); await
 
 async function refresh() {
   clearTimeout(timer);
-  S = await api('state'); if (!$('setDlg').open) paint(S.settings.theme); document.documentElement.style.setProperty('--round', (S.settings.corners || 0) + 'px');
+  const was = S?.profile; S = await api('state'); if (was !== undefined && was !== S.profile) leaveProfile(); if (!$('setDlg').open) paint(S.settings.theme); document.documentElement.style.setProperty('--round', (S.settings.corners || 0) + 'px');
   const jobs = Object.values(S.jobs);
-  const sig = JSON.stringify([S.settings.showAll, S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
+  const sig = JSON.stringify([S.profile, S.profiles, S.settings.showAll, S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
   document.querySelectorAll('[data-job]').forEach(e => { const j = S.jobs[e.dataset.job]; if (j && j.state === 'running') e.textContent = working(e.dataset.job, j) });
   if ($('setDlg').open) { drawTools(); drawPhone() } makePictures();
@@ -31,6 +31,26 @@ async function refresh() {
   if (S.tools.busy || S.phone?.busy || jobs.some(j => j.state !== 'error') || S.items.some(v => v.status === 'pending'))
     timer = setTimeout(() => refresh().catch(e => toast(e.message)), 1000);
 }
+
+/* ---------- profiles ---------- */
+/* Another profile is another library, so what was open from this one closes, in every window. */
+function leaveProfile() {
+  dragging = null; closeHere(); closeClipper(); if ($('viewer')?.open) $('viewer').close(); [...panels].forEach(closePanel);
+  setSelecting(false); $('search').value = ''; lastSource = ''; tried.clear(); photos = []; openedLayout = ''; places.clear(); if (view !== 'work') view = 'all'; rescan();
+}
+async function useProfile(body) {
+  if ((panels.length || team().length > 1) && !await ask('Switch profile?', 'What is open in the workspace will close. Save the workspace first if you want to keep how it is arranged.', null, [['Switch', true]])) return;
+  if (await act('profile', body) && view === 'work') go('all');
+}
+const otherProfiles = () => S.profiles.filter(p => p.id !== S.profile);
+function profileMenu(at) {
+  const now = S.profiles.find(p => p.id === S.profile), others = otherProfiles();
+  menu(at, [others.length && 'Switch to', ...others.map(p => [p.name, () => useProfile({ id: p.id })]), 'Profiles',
+    ['New profile…', async () => { const n = await ask('New profile', 'It starts empty, with its own videos, playlists, tags and saved workspaces. “' + now.name + '” stays as it is.', '', [['Create']]); if (n) useProfile({ do: 'new', name: n }) }],
+    ['Rename “' + now.name + '”…', async () => { const n = await ask('Rename profile', '', now.name, [['Save']]); if (n) act('profile', { do: 'rename', id: now.id, name: n }) }],
+    ...others.map(p => ['Delete “' + p.name + '”…', async () => { if (await ask('Delete “' + p.name + '”?', 'Only a profile with nothing in its library can be deleted.', null, [['Delete', true]])) act('profile', { do: 'delete', id: p.id }) }])]);
+}
+const moveMenu = (at, ids, done) => menu(at, ['Move to', ...otherProfiles().map(p => [p.name, async () => { if (await act('profile', { do: 'move', id: p.id, ids })) { toast('Moved to ' + p.name); done?.() } }])]);
 
 /* ---------- opening without the workspace ---------- */
 /* One player over the library. It is a panel like those in the workspace, but on its own and always as large as fits. */
@@ -272,12 +292,13 @@ function drawSide() {
   const nav = (id, name, n) => { const b = btn('', () => go(id), 'nav'); b.append(el('span', '', name)); if (n != null) b.append(el('span', '', n)); if (view === id || id === 'src' && view.startsWith('src:')) b.setAttribute('aria-current', 'page'); return b };
   const head = (text, fn, label) => { const h = el('h2', '', text); if (fn) h.append(btn('+', fn, '', label)); return h };
   const brand = el('div', 'brand'), logo = el('img'); logo.src = '/icon.png'; logo.alt = ''; logo.width = 32; logo.height = 32; brand.append(logo, 'Z Video Shelf');
+  const who = btn('', () => profileMenu(who), 'nav profile'); who.append(el('span', '', S.profiles.find(p => p.id === S.profile).name), el('span', '', '▾')); who.setAttribute('aria-haspopup', 'menu'); who.setAttribute('aria-label', 'Profile: ' + who.firstChild.textContent);
   // Drop a card on "Workspace" to open it, or hold it there to see the workspace and choose a spot.
   const work = nav('work', 'Workspace', panels.length || null); work.id = 'workNav'; let hold;
   work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); if (view !== 'work') hold ??= setTimeout(() => go('work'), 600) } };
   work.ondragleave = e => { if (work.contains(e.relatedTarget)) return; clearTimeout(hold); hold = null; work.classList.remove('drop') };
   work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
-  const out = [brand, work, ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
+  const out = [brand, who, work, ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
   out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
   S.playlists.forEach(p => {
     const b = nav('pl:' + p.id, p.name, p.refs.length);
@@ -379,7 +400,7 @@ function dropCards(e) {
   drawTop(); drawSide();
 }
 $('work').ondragover = e => { if (e.dataTransfer.types.includes(CARDS)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy' } };
-$('work').ondrop = e => { e.preventDefault(); e.stopPropagation(); dropCards(e) };
+$('work').ondrop = e => { if (!e.dataTransfer.types.includes(CARDS)) return; e.preventDefault(); e.stopPropagation(); dropCards(e) };
 /* Cards from another window can be dropped anywhere in this one. If it is showing the library, it turns to its workspace. */
 const visiting = e => started && !dragging && e.dataTransfer?.types.includes(CARDS) && !document.querySelector('dialog[open]');
 let turning = null;
@@ -478,6 +499,7 @@ function cardMenu(t, pl) {
     v && v.url && ['Open the website', () => window.open(v.url, '_blank', 'noopener')],
     v && v.clipOf && item(v.clipOf) && ['Open the full video here', () => { go('work'); addPanel('v:' + v.clipOf, { time: v.start }) }],
     v && v.hasFile && v.url && !v.clipOf && ['Delete the downloaded file…', async () => { if (await ask('Delete the downloaded file?', 'The card stays, and you can download it again.', null, [['Delete file', true]])) { freeFile(v.id); act('delete-file', { id: v.id }) } }],
+    v && S.profiles.length > 1 && ['Move to another profile…', () => moveMenu({ left: innerWidth / 2 - 100, top: innerHeight / 3, bottom: innerHeight / 3 }, [v.id])],
     v && ['Remove from library…', () => removeItem(v)]].filter(Boolean);
 }
 async function removeItem(v) {
@@ -499,6 +521,7 @@ function drawSelBar() {
   bar.replaceChildren(el('span', '', refs.length ? refs.length + ' selected' : 'Click items to select them'), all);
   if (refs.length) bar.append(btn('Open together', () => { done(); play(refs) }), btn('Add to playlist', () => choosePlaylist(refs, done)));
   if (vids.length) { const kind = btn('Set type', () => menu(kind, KINDS.filter(k => k[0] !== 'photo').map(([k, name]) => [name, async () => { try { for (const id of vids) if (!item(id)?.image) await api('update', { id, kind: k }); await refresh(); tell('changed'); done() } catch (e) { toast(e.message) } }]))); bar.append(kind) }
+  if (vids.length && S.profiles.length > 1) { const to = btn('Move to profile', () => moveMenu(to, vids, done)); bar.append(to) }
   if (vids.length) bar.append(btn('Add tags', async () => { const t = await ask('Add tags', 'Separate tags with commas.', '', [['Add']]); if (t) { await act('tag', { ids: vids, tags: t.split(',') }); done() } }));
 }
 
@@ -1152,11 +1175,32 @@ async function dropFiles(files) {
   }
   await filesAdded(sum); if (inWork && sum.ids.length) play(sum.ids.map(id => 'v:' + id));
 }
-const hasFiles = e => e.dataTransfer && e.dataTransfer.types.includes('Files') && !dragging && !$('app').hidden;
+/* Pictures, and links, can also be dragged in from a web page in any browser. */
+let fromHere = false; addEventListener('dragstart', () => { fromHere = true }, true); addEventListener('dragend', () => { fromHere = false }, true);
+const droppable = e => { const t = e.dataTransfer?.types; return !!t && !dragging && !fromHere && !$('app').hidden && !t.includes(CARDS) && (t.includes('Files') || t.includes('text/uri-list') && !e.target.closest?.('input,textarea')) };
+/* What was dragged from a page: the picture's address and name, and where it links to. */
+function fromPage(data) {
+  const uri = (data.getData('text/uri-list') || '').split(/\r?\n/).find(x => /^(https?|data):/i.test(x)) || '';
+  const img = new DOMParser().parseFromString(data.getData('text/html') || '', 'text/html').querySelector('img');
+  let src = img?.getAttribute('src') || ''; if (src.startsWith('//')) src = 'https:' + src; if (!/^(https?|data:image\/)/i.test(src)) src = '';
+  if (!src && (/^data:image\//i.test(uri) || /\.(jpe?g|png|gif|webp|avif)(\?|$)/i.test(uri))) src = uri;
+  return src.startsWith(location.origin) ? null : { src, title: img?.getAttribute('alt') || '', link: /^http/i.test(uri) ? uri : '' };
+}
+async function dropFromPage({ src, title, link }, files) {
+  const pl = playlist(), to = pl ? pl.id : '', inWork = view === 'work';
+  try {
+    if (!src) { const r = await api('add', { text: link, playlist: to }); await refresh(); tell('changed'); return toast(r.added ? 'Added the link' : r.duplicates ? 'Already in your library' : 'That can’t be added.') }
+    toast('Getting the picture…'); const r = await filesAdded(await api('add-image', { src, title, playlist: to })); if (inWork && r.ids.length) play(r.ids.map(id => 'v:' + id));
+  } catch (e) { files.length ? dropFiles(files) : toast(e.message) } // some browsers also hand over the picture itself
+}
 let hintTimer;
-addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; $('dropHint').hidden = false; dropping(true); clearTimeout(hintTimer); hintTimer = setTimeout(() => { $('dropHint').hidden = true; dropping(false) }, 250) });
-addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); const text = [...e.dataTransfer.files].find(f => /\.txt$/i.test(f.name)); if ($('addDlg').open) $('addDlg').close();
-  if (text && e.dataTransfer.files.length === 1) { $('addBtn').click(); readLinks(text) } else if (e.dataTransfer.files.length) dropFiles(e.dataTransfer.files) });
+addEventListener('dragover', e => { if (!droppable(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = e.dataTransfer.effectAllowed === 'link' ? 'link' : 'copy'; $('dropHint').hidden = false; dropping(true); clearTimeout(hintTimer); hintTimer = setTimeout(() => { $('dropHint').hidden = true; dropping(false) }, 250) });
+addEventListener('drop', e => {
+  if (!droppable(e)) return; e.preventDefault(); if ($('addDlg').open) $('addDlg').close();
+  const files = [...e.dataTransfer.files], page = e.dataTransfer.types.includes('text/uri-list') || e.dataTransfer.types.includes('text/html') ? fromPage(e.dataTransfer) : {};
+  if (page === null) return; if (page.src || page.link) return dropFromPage(page, files.filter(f => KNOWN.test(f.name)));
+  const text = files.find(f => /\.txt$/i.test(f.name)); if (text && files.length === 1) { $('addBtn').click(); readLinks(text) } else if (files.length) dropFiles(files);
+});
 
 /* Items with a file but no picture get one here: a frame from the video, or a small copy of the photo. */
 const tried = new Set(); let making = false;

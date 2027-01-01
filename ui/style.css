@@ -177,3 +177,4 @@ dialog p{margin:8px 0 14px;color:var(--dim);font-size:14.5px;overflow-wrap:anywh
 #fullAsk{position:fixed;inset:0;z-index:50;border:0;background:color-mix(in srgb,var(--bg) 82%,transparent);color:var(--ink);font-size:24px;font-weight:600}#fullAsk[hidden]{display:none}
 input.number{width:96px}
 .toned .screen>video,.toned .screen>iframe,.toned .screen>img{filter:saturate(var(--color))}
+#side .profile{border:1px solid var(--line);font-weight:600;margin-bottom:8px}
