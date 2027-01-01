@@ -21,27 +21,32 @@ const act = async (name, body) => { try { const d = await api(name, body); await
 
 async function refresh() {
   clearTimeout(timer);
-  const was = S?.profile; S = await api('state'); if (was !== undefined && was !== S.profile) leaveProfile(); if (!$('setDlg').open) paint(S.settings.theme); document.documentElement.style.setProperty('--round', (S.settings.corners || 0) + 'px');
+  const was = S?.profile; S = await api('state'); if (was !== undefined && was !== S.profile) leaveProfile(was); if (!$('setDlg').open) paint(S.settings.theme); document.documentElement.style.setProperty('--round', (S.settings.corners || 0) + 'px');
   const jobs = Object.values(S.jobs);
-  const sig = JSON.stringify([S.profile, S.profiles, S.settings.showAll, S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
+  const sig = JSON.stringify([S.shelf, S.photoEdits, S.profile, S.profiles, S.settings.showAll, S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
   document.querySelectorAll('[data-job]').forEach(e => { const j = S.jobs[e.dataset.job]; if (j && j.state === 'running') e.textContent = working(e.dataset.job, j) });
   if ($('setDlg').open) { drawTools(); drawPhone() } makePictures();
-  everyPanel().forEach(p => { tone(p); const m = p.screen.querySelector('video'), v = item(p.ref.slice(2)); if (m && v) m.loop = loops(p, v) });
+  everyPanel().forEach(p => { dress(p); const m = p.screen.querySelector('video'), v = item(p.ref.slice(2)); if (m && v) m.loop = loops(p, v) });
   if (S.tools.busy || S.phone?.busy || jobs.some(j => j.state !== 'error') || S.items.some(v => v.status === 'pending'))
     timer = setTimeout(() => refresh().catch(e => toast(e.message)), 1000);
 }
 
 /* ---------- profiles ---------- */
-/* Another profile is another library, so what was open from this one closes, in every window. */
-function leaveProfile() {
-  dragging = null; closeHere(); closeClipper(); if ($('viewer')?.open) $('viewer').close(); [...panels].forEach(closePanel);
-  setSelecting(false); $('search').value = ''; lastSource = ''; tried.clear(); photos = []; openedLayout = ''; places.clear(); if (view !== 'work') view = 'all'; rescan();
+/* Another profile is another library. Every window puts away what it had open from the one being left, and brings back
+   what it had open the last time in the other: the players where they were, the section, and how far down it was. */
+const parked = new Map();
+async function leaveProfile(was) {
+  parked.set(was, { panels: panels.map(packed), view, places: new Map(places).set(view, { top: $('library').scrollTop, shown, search: $('search').value }), lastSource, openedLayout, arranged, fitting: { ...fitting, main: null } });
+  dragging = null; closeHere(); closeClipper(); for (const d of ['viewer', 'editDlg']) if ($(d).open) $(d).close(); [...panels].forEach(closePanel);
+  const now = S.profile, k = parked.get(now); setSelecting(false); tried.clear(); photos = []; places.clear(); k?.places.forEach((v, n) => places.set(n, v));
+  lastSource = k?.lastSource || ''; if (k) view = k.view.startsWith('pl:') && !S.playlists.some(p => 'pl:' + p.id === k.view) ? 'all' : k.view; else if (view !== 'work') view = 'all';
+  const at = places.get(view) || { top: 0, shown: PAGE, search: '' }; shown = at.shown; $('search').value = view === 'work' ? '' : at.search;
+  await rescan(); if (S.profile !== now || !k) return;
+  if (k.panels.length && !panels.length) { loadPanels(k.panels); arranged = k.arranged; fitting = k.fitting; openedLayout = k.openedLayout; if (!arranged) tile(); drawTop(); drawSide() }
+  if (view !== 'work') $('library').scrollTop = at.top;
 }
-async function useProfile(body) {
-  if ((panels.length || team().length > 1) && !await ask('Switch profile?', 'What is open in the workspace will close. Save the workspace first if you want to keep how it is arranged.', null, [['Switch', true]])) return;
-  if (await act('profile', body) && view === 'work') go('all');
-}
+async function useProfile(body) { const known = parked.has(body.id); if (await act('profile', body) && view === 'work' && !known) go('all') }
 const otherProfiles = () => S.profiles.filter(p => p.id !== S.profile);
 function profileMenu(at) {
   const now = S.profiles.find(p => p.id === S.profile), others = otherProfiles();
@@ -226,7 +231,7 @@ function thing(ref) {
   const p = photos.find(p => p.id === id); return p && photoThing(p);
 }
 const photoThing = p => ({ ref: 'p:' + p.id, p, title: p.name, pic: smallPhoto(p), img: '/photo/' + p.id + '?' + p.when });
-const smallPhoto = p => (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when;
+const smallPhoto = p => (p.small ? '/photo-small/' : '/photo/') + p.id + '?' + p.when + (p.turned ? '&' + p.turned : '');
 const onReddit = v => /(^|\.)(reddit\.com|redd\.it)$/.test(v.site);
 const onX = v => /(^|\.)(x|twitter)\.com$/.test(v.site);
 const KINDS = [['video', 'Videos'], ['gif', 'GIFs'], ['audio', 'Audio'], ['photo', 'Photos']];
@@ -251,7 +256,7 @@ const oneKind = () => ['vid', 'gif', 'audio', 'photos'].includes(view);
 const tabKey = () => view.startsWith('src') ? 'src' : view;
 const offHere = () => oneKind() ? [] : view === 'all' ? look.off : look.offs?.[tabKey()] || [];
 const setOff = off => setLook(view === 'all' ? { off } : { offs: { ...look.offs, [tabKey()]: off } });
-const playlist = () => view.startsWith('pl:') && S.playlists.find(p => p.id === view.slice(3));
+const playlist = () => view === 'shelf' ? S.shelf : view.startsWith('pl:') && S.playlists.find(p => p.id === view.slice(3));
 
 function current(everyKind) {
   look ??= { ...defaults, ...S.settings.view };
@@ -284,7 +289,7 @@ function go(v) {
 async function rescan() { try { photos = (await api('scan')).photos; draw() } catch (e) { toast(e.message) } }
 
 /* ---------- drawing ---------- */
-function draw() { drawSide(); drawTop(); if (view !== 'work') drawGrid() }
+function draw() { drawSide(); drawTop(); if (view !== 'work') drawGrid(); else drawShelf() }
 function drawSide() {
   const side = $('side'), at = side.scrollTop;
   // A drop is lost if the button under the mouse is replaced, so while dragging only the marking changes.
@@ -298,14 +303,14 @@ function drawSide() {
   work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); if (view !== 'work') hold ??= setTimeout(() => go('work'), 600) } };
   work.ondragleave = e => { if (work.contains(e.relatedTarget)) return; clearTimeout(hold); hold = null; work.classList.remove('drop') };
   work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
-  const out = [brand, who, work, ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
-  out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
-  S.playlists.forEach(p => {
-    const b = nav('pl:' + p.id, p.name, p.refs.length);
+  const onto = (b, p) => {
     b.ondragover = e => { if (dragging) { e.preventDefault(); b.classList.add('drop') } };
     b.ondragleave = () => b.classList.remove('drop');
-    b.ondrop = e => { e.preventDefault(); const r = dragging; dragging = null; addTo(p, r) };
-    out.push(b) });
+    b.ondrop = e => { e.preventDefault(); const r = dragging; dragging = null; addTo(p, r) }; return b };
+  const out = [brand, who, work, onto(nav('shelf', 'Shelf', S.shelf.refs.length), S.shelf), ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
+  out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
+  S.playlists.forEach(p => {
+    out.push(onto(nav('pl:' + p.id, p.name, p.refs.length), p)) });
   if (!S.playlists.length) out.push(el('p', 'hint', 'None yet'));
   const tags = allTags();
   if (tags.length) out.push(head('Tags'), ...tags.map(t => nav('tag:' + t.name, t.name, t.n)));
@@ -338,11 +343,12 @@ function drawTop() {
     const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], team().length > 1 && ['All windows full screen', () => fullAll()], panels.length && ['Move everything to a new window', popOut]]));
     if (panels.length || team().length > 1) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.push(b, muteButton(), shiftSlider()) }
     if (panels.length) { const b = btn('Autofit', autofit); b.title = 'Fit everything in this window. Click again for the next arrangement, or with Shift for the one before.'; acts.push(b) }
-    acts.push(...[sav, win, lay].filter(Boolean));
+    const sh = btn('Shelf', () => showShelf($('shelf').hidden)); sh.setAttribute('aria-pressed', !$('shelf').hidden);
+    acts.push(...[sh, sav, win, lay].filter(Boolean));
     acts.push(btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', bareScreen));
   }
   if (pl) {
-    const m = btn('More', () => menu(m, [
+    const m = btn('More', () => menu(m, pl === S.shelf ? [['Take everything off the Shelf', () => act('playlist', { id: 'shelf', refs: [] })]] : [
       ['Rename…', async () => { const n = await ask('Rename playlist', '', pl.name, [['Save']]); if (n) act('playlist', { id: pl.id, name: n }) }],
       ['Delete playlist…', async () => { if (await ask('Delete “' + pl.name + '”?', 'Everything in it stays in your library.', null, [['Delete', true]])) { view = 'all'; act('delete-playlist', { id: pl.id }) } }]]));
     if (pl.refs.length) acts.push(btn('Play in order', () => play(pl.refs, true)), btn('Open together', () => play(pl.refs)));
@@ -372,6 +378,7 @@ function drawGrid() {
   const e = $('empty'); e.hidden = !!list.length; e.replaceChildren();
   if (!list.length) {
     const [a, b] = !$('search').value && offHere().length && current(true).length ? ['Nothing to show', 'Turn on more types above to see the rest.'] : all.length ? ['Everything here is hidden', 'None of these items has a picture. Turn off “Hide items without a picture” to see them.'] : $('search').value ? ['No matches', 'Try a different search.'] : view === 'photos' ? ['No photos yet', S.folders.length ? 'There are no pictures in the folders you picked.' : 'Choose a folder of photos. They stay where they are.']
+      : pl === S.shelf ? ['The Shelf is empty', 'Drag cards onto “Shelf” on the left to set them aside. Workspace windows can show the Shelf beside the videos.']
       : pl ? ['This playlist is empty', 'Drag cards onto its name on the left, or use “Add to playlist” in a card’s More menu.']
       : S.items.length ? ['Nothing here yet', 'Items appear here as you mark, tag or download them.'] : ['Your shelf is empty', 'Choose “Add new” to paste links or pick files, or drop files here.'];
     e.append(el('strong', '', a), b);
@@ -388,13 +395,17 @@ function makeDraggable(c, t, pl) {
   if (!pl) return;
   c.ondragover = e => { if (dragging && !dragging.includes(t.ref)) { e.preventDefault(); c.classList.add('before') } };
   c.ondragleave = () => c.classList.remove('before');
-  c.ondrop = e => { e.preventDefault(); const r = dragging; dragging = null; const rest = pl.refs.filter(x => !r.includes(x)); rest.splice(rest.indexOf(t.ref), 0, ...r); act('playlist', { id: pl.id, refs: rest }) };
+  c.ondrop = e => { if (!dragging) return; e.preventDefault(); e.stopPropagation(); const r = dragging; dragging = null; const rest = pl.refs.filter(x => !r.includes(x)); rest.splice(rest.indexOf(t.ref), 0, ...r); act('playlist', { id: pl.id, refs: rest }) };
 }
 /* Cards can be dropped on a workspace in any window. Players must not catch the mouse meanwhile. */
 const CARDS = 'application/x-z-video-shelf';
 const dropping = on => $('stage').classList.toggle('dropping', on);
 function dropCards(e) {
-  let refs; try { refs = JSON.parse(e.dataTransfer.getData(CARDS)) } catch { return }
+  try { openAt(JSON.parse(e.dataTransfer.getData(CARDS)), e) } catch { }
+}
+/* Opens things in the workspace, around where the mouse let go of them. */
+function openAt(refs, e) {
+  if (e.shelf || e.target?.closest?.('#shelf')) return toShelf(refs);
   refs = refs.filter(r => typeof r === 'string' && thing(r)).slice(0, 12); const s = $('stage').getBoundingClientRect(), w = refs.length > 1 ? .28 : .36, h = w * s.width * 9 / 16 / s.height;
   refs.forEach((ref, i) => addPanel(ref, panels.length || refs.length === 1 ? { rect: { x: (e.clientX - s.left) / s.width - w / 2 + i * .03, y: (e.clientY - s.top) / s.height - h / 2 + i * .04, w, h } } : {}));
   drawTop(); drawSide();
@@ -492,9 +503,11 @@ function cardMenu(t, pl) {
     !t.img && (S.settings.open === 'here' ? ['Open in the workspace', () => play([t.ref])] : ['Open here', () => openHere(t.ref, [t])]),
     ['Open in a new window', () => newWindow([{ ref: t.ref }])],
     v && v.url && !v.thumb && ['Look for a picture again', () => findPicture(v)],
+    t.img && ['Crop and edit…', () => openEditor(t.ref)],
+    !S.shelf.refs.includes(t.ref) && ['Put on the Shelf', () => toShelf([t.ref])],
     ['Add to playlist…', () => choosePlaylist([t.ref])],
     pl && ['Move earlier', () => move(-1)], pl && ['Move later', () => move(1)],
-    pl && ['Remove from this playlist', () => act('playlist', { id: pl.id, refs: pl.refs.filter(r => r !== t.ref) })],
+    pl && [pl === S.shelf ? 'Take off the Shelf' : 'Remove from this playlist', () => act('playlist', { id: pl.id, refs: pl.refs.filter(r => r !== t.ref) })],
     v && [v.watched ? 'Mark as not watched' : 'Mark as watched', () => act('update', { id: v.id, watched: !v.watched })],
     v && v.url && ['Open the website', () => window.open(v.url, '_blank', 'noopener')],
     v && v.clipOf && item(v.clipOf) && ['Open the full video here', () => { go('work'); addPanel('v:' + v.clipOf, { time: v.start }) }],
@@ -519,7 +532,7 @@ function drawSelBar() {
   const refs = [...picked], vids = refs.filter(r => r[0] === 'v').map(r => r.slice(2)), done = () => { setSelecting(false); draw() };
   const all = btn('Select all', () => { current().forEach(t => picked.add(t.ref)); drawGrid() });
   bar.replaceChildren(el('span', '', refs.length ? refs.length + ' selected' : 'Click items to select them'), all);
-  if (refs.length) bar.append(btn('Open together', () => { done(); play(refs) }), btn('Add to playlist', () => choosePlaylist(refs, done)));
+  if (refs.length) bar.append(btn('Open together', () => { done(); play(refs) }), btn('Put on the Shelf', async () => { await toShelf(refs); done() }), btn('Add to playlist', () => choosePlaylist(refs, done)));
   if (vids.length) { const kind = btn('Set type', () => menu(kind, KINDS.filter(k => k[0] !== 'photo').map(([k, name]) => [name, async () => { try { for (const id of vids) if (!item(id)?.image) await api('update', { id, kind: k }); await refresh(); tell('changed'); done() } catch (e) { toast(e.message) } }]))); bar.append(kind) }
   if (vids.length && S.profiles.length > 1) { const to = btn('Move to profile', () => moveMenu(to, vids, done)); bar.append(to) }
   if (vids.length) bar.append(btn('Add tags', async () => { const t = await ask('Add tags', 'Separate tags with commas.', '', [['Add']]); if (t) { await act('tag', { ids: vids, tags: t.split(',') }); done() } }));
@@ -546,7 +559,8 @@ function boxOf(p) {
 function place(p) { if (!stage.clientWidth) return; const b = boxOf(p); Object.assign(p.el.style, { left: b.l + 'px', top: b.t + 'px', width: b.w + 'px', height: b.h + 'px' }); p.el.classList.toggle('small', b.w < 330) }
 function setBox(p, b) { const W = stage.clientWidth, H = stage.clientHeight; Object.assign(p, { x: b.l / W, y: b.t / H, w: b.w / W, h: b.h / H }); place(p) }
 /* ratio is width divided by height; null lets the panel be any shape. */
-function setRatio(p, ratio) { if (p.dead || ratio === p.ratio || (ratio !== null && !(ratio > 0 && isFinite(ratio)))) return; p.ratio = ratio; if (p.solo) return fitHere(); arranged ? place(p) : tile() }
+function setRatio(p, ratio) { if (ratio > 0) { p.natural = ratio; dress(p) } else reshape(p, ratio) }
+function reshape(p, ratio) { if (p.dead || ratio === p.ratio || (ratio !== null && !(ratio > 0 && isFinite(ratio)))) return; p.ratio = ratio; if (p.solo) return fitHere(); arranged ? place(p) : tile() }
 const raise = p => { p.el.style.zIndex = ++topZ };
 new ResizeObserver(() => arranged ? panels.forEach(place) : tile()).observe(stage);
 
@@ -715,7 +729,7 @@ function still(p) {
   const t = thing(p.ref), m = p.screen.querySelector('video,img'); if (S.settings.drag === 'outline') return '';
   try {
     const w = m.videoWidth || m.naturalWidth, h = m.videoHeight || m.naturalHeight; if (!w) throw 0;
-    const k = Math.min(1, 900 / w), c = el('canvas'); c.width = w * k; c.height = h * k; c.getContext('2d').drawImage(m, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .75);
+    return drawn(m, w, h, editOf(p.ref), 900).toDataURL('image/jpeg', .75);
   } catch { return t?.pic || '' }
 }
 /* Where every window's page is on the desktop: l and t in desktop units, k units to one of the page's own pixels.
@@ -753,7 +767,7 @@ function grab(e, p, how) {
     if (!moved) { if (Math.hypot(dx, dy) < 5 || p.max) return; moved = true; arranged = true; el.setPointerCapture(e.pointerId); stage.classList.add('moving') }
     if (how === 'move') {
       const b = { l: o.l + dx, t: o.t + dy, w: o.w, h: o.h }, outside = m.clientX < 0 || m.clientY < 0 || m.clientX >= innerWidth || m.clientY >= innerHeight;
-      away = outside;
+      away = outside; if (!$('shelf').hidden) { const s = $('shelf').getBoundingClientRect(); $('shelf').classList.toggle('drop', !away && m.clientX < s.right && m.clientY > s.top) }
       const l = snap(b.l, xs), rr = snap(b.l + b.w, xs), t = snap(b.t, ys), bb = snap(b.t + b.h, ys);
       b.l = l !== b.l ? l : rr - b.w; b.t = t !== b.t ? t : bb - b.h; setBox(p, away && peers.size ? b : inReach(b));
       if (desk) { target = reach(m, boxOf(p)); el.classList.toggle('leaving', !!target && outline) } return;
@@ -769,6 +783,9 @@ function grab(e, p, how) {
   const up = m => {
     removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
     stage.classList.remove('moving'); el.classList.remove('leaving');
+    // A player dropped on the Shelf is put away there.
+    const sh = $('shelf').getBoundingClientRect(); $('shelf').classList.remove('drop');
+    if (moved && how === 'move' && m.type === 'pointerup' && !away && !$('shelf').hidden && m.clientX < sh.right && m.clientY > sh.top) { toShelf([p.ref]); setBox(p, o); return closePanel(p) }
     if (away && how === 'move' && peers.size) { const back = () => setBox(p, inReach({ ...boxOf(p) })); if (m.type === 'pointerup') return handOver(p, back, hold, target); tell('ghost'); setBox(p, o) }
     else if (told.size) tell('ghost');
     if (!moved && how === 'move' && m.type === 'pointerup' && !e.target.closest('.bar')) tap(p);
@@ -879,8 +896,42 @@ function controlAll(go) {
 }
 
 function step(p, by) { const n = p.i + by; if (!p.queue || p.dead || n < 0 || n >= p.queue.length) return; p.i = n; p.ref = p.queue[n]; thing(p.ref) ? show(p) : step(p, by) }
-/* A video whose own colors are too strong can be shown with less. It is kept with the video. */
-function tone(p) { const c = item(p.ref.slice(2))?.color ?? 100; p.el.classList.toggle('toned', c !== 100); p.el.style.setProperty('--color', c + '%') }
+/* ---------- how pictures and videos are shown ---------- */
+/* Crops and adjustments are kept with the item and applied while showing it, so the file stays as it is.
+   First comes the picture, turned and straightened in a frame it always fills. The crop is a part of that frame. */
+const PLAIN = { light: 100, contrast: 100, color: 100, warm: 0, sharp: 0, blur: 0, tilt: 0, rot: 0, fx: 1, fy: 1 }, WHOLE = { x: 0, y: 0, w: 1, h: 1 };
+function editOf(ref) { if (ref[0] === 'p') return { ...PLAIN, ...S.photoEdits?.[ref.slice(2)] }; const v = item(ref.slice(2)); return { ...PLAIN, ...v?.edit, color: v?.color ?? 100 } }
+const shaped = (ratio, e) => { const c = e.crop || WHOLE; return (e.rot % 180 ? 1 / ratio : ratio) * c.w / c.h };
+/* Straightening zooms in just enough to leave no empty corners. */
+const cover = (e, ratio) => { const a = Math.abs(e.tilt) * Math.PI / 180, r = e.rot % 180 ? 1 / ratio : ratio; return Math.cos(a) + Math.sin(a) * Math.max(r, 1 / r) };
+/* blur is the unit of a hundredth of the shown width. */
+function filterOf(e, unit) {
+  const f = []; if (e.light !== 100) f.push(`brightness(${e.light}%)`); if (e.contrast !== 100) f.push(`contrast(${e.contrast}%)`); if (e.color !== 100) f.push(`saturate(${e.color}%)`);
+  if (e.warm || e.sharp) {
+    const id = 'look' + (e.warm + 100) + '-' + e.sharp; let box = $('looks');
+    if (!box) { document.body.insertAdjacentHTML('beforeend', '<svg id="looks" width="0" height="0" style="position:absolute" aria-hidden="true"></svg>'); box = $('looks') }
+    if (!$(id)) { const w = e.warm / 400, a = e.sharp / 100; box.insertAdjacentHTML('beforeend', `<filter id="${id}" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feColorMatrix values="${1 + w} 0 0 0 0 0 1 0 0 0 0 0 ${1 - w} 0 0 0 0 0 1 0"/>${a ? `<feConvolveMatrix order="3" preserveAlpha="true" edgeMode="duplicate" kernelMatrix="0 ${-a} 0 ${-a} ${1 + 4 * a} ${-a} 0 ${-a} 0"/>` : ''}</filter>`) }
+    f.push(`url(#${id})`);
+  }
+  if (e.blur) f.push(`blur(${unit(e.blur * .02)})`); return f.join(' ');
+}
+/* Applies it to a player, whatever it is showing. Players from websites only get the colors. */
+function dress(p) {
+  const e = editOf(p.ref), m = p.screen.querySelector(':scope>video,:scope>img,:scope>iframe'), site = p.el.classList.contains('embed'), moved = !site && !!(e.crop || e.rot || e.tilt || e.fx < 0 || e.fy < 0);
+  p.el.classList.toggle('edited', moved || !!e.blur); if (!m) { if (p.natural) reshape(p, p.natural); return } const st = m.style; st.filter = filterOf(e, n => n + 'cqw');
+  if (moved && p.natural) {
+    const c = e.crop || WHOLE, k = cover(e, p.natural), side = e.rot % 180, W = 100 / c.w, H = 100 / c.h;
+    Object.assign(st, { left: (.5 - c.x) * W + '%', top: (.5 - c.y) * H + '%', width: side ? H + 'cqh' : W + '%', height: side ? W + 'cqw' : H + '%', maxWidth: 'none', transform: `translate(-50%,-50%) scale(${e.fx * k},${e.fy * k}) rotate(${e.rot + e.tilt}deg)` });
+  } else Object.assign(st, { left: '', top: '', width: '', height: '', transform: '' });
+  if (p.natural) { reshape(p, site ? p.natural : shaped(p.natural, e)); p.el.style.setProperty('--ratio', p.ratio || 1) }
+}
+/* The same, drawn: for the editor, small pictures and saved copies. */
+function drawn(src, w, h, e, max = Infinity, whole = false) {
+  const side = e.rot % 180, W = side ? h : w, H = side ? w : h, crop = e.crop || WHOLE, c = whole ? WHOLE : crop, k = Math.min(1, max / Math.max(W * c.w, H * c.h)), can = el('canvas'), x = can.getContext('2d'), z = cover(e, w / h);
+  can.width = Math.max(1, Math.round(W * c.w * k)); can.height = Math.max(1, Math.round(H * c.h * k)); x.imageSmoothingQuality = 'high';
+  const f = filterOf(e, n => n / 100 * W * crop.w * k + 'px'); if (f) x.filter = f;
+  x.scale(k, k); x.translate((.5 - c.x) * W, (.5 - c.y) * H); x.scale(e.fx * z, e.fy * z); x.rotate((e.rot + e.tilt) * Math.PI / 180); x.drawImage(src, -w / 2, -h / 2, w, h); return can;
+}
 const COLORS = [120, 100, 90, 80, 70, 60, 50, 40, 0];
 /* Whether a player repeats: what was chosen on it, or else the setting. A list being played in order moves on instead. */
 const loops = (p, v) => p.loop ?? (!!v && (!p.queue || !!p.solo) && (v.kind === 'gif' || !!S.settings.loop && v.kind !== 'audio'));
@@ -898,12 +949,14 @@ function ended(p, v) {
 function panelMenu(anchor, p, t) {
   const m = p.screen.querySelector('video');
   menu(anchor, [m && t.v.kind !== 'audio' || (t.v && t.v.url && !m) ? ['Use this frame as thumbnail', () => useFrame(p)] : null,
+    canEdit(p, t) && [t.img ? 'Crop and edit…' : 'Crop and adjust…', () => openEditor(p.ref, p)],
     t.v && !t.v.image && ['Make a clip…', () => openClipper(p)],
     m && [m.loop ? 'Stop repeating' : 'Repeat', () => { p.loop = m.loop = !m.loop }],
     m && ['Speed: ' + m.playbackRate + '×', () => menu(anchor, ['Speed', ...[.25, .5, .75, 1, 1.25, 1.5, 2].map(s => [s + '×', () => { m.playbackRate = s }])])],
     t.v && t.v.kind !== 'audio' && ['Color: ' + (item(t.v.id)?.color ?? 100) + '%', () => menu(anchor, ['Color of this video', ...COLORS.map(c => [c ? c + '%' + (c === 100 ? ' (as it is)' : '') : 'Black and white', () => act('update', { id: t.v.id, color: c })])])],
     t.v && t.v.url && !t.v.hasFile && p.el.classList.contains('embed') && ['Switch to the app’s player', () => switchPlayer(p)],
     m && m.src.includes('/stream/') && ['Switch to the site’s player', () => { p.force = 'site'; show(p) }],
+    !S.shelf.refs.includes(p.ref) && ['Put on the Shelf', () => toShelf([p.ref])],
     p.solo ? ['Open in the workspace', () => { const x = alone(p); closeHere(); go('work'); addPanel(x.ref, { ...x, queue: undefined, i: 0 }) }] : ['Move to another window…', () => sendMenu(anchor, p)],
     ['Full screen', () => p.el.requestFullscreen().catch(() => toast('Full screen isn’t available here.'))],
     t.v && t.v.url && ['Open the website', () => window.open(t.v.url, '_blank', 'noopener')]]);
@@ -923,7 +976,6 @@ function mediaControls(p, m) {
 async function show(p) {
   clearTimeout(p.timer); const t = thing(p.ref), turn = p.turn = (p.turn || 0) + 1; if (!t) return;
   if (clipper?.p === p) closeClipper();
-  tone(p);
   p.el.setAttribute('aria-label', t.title); p.at = undefined; p.el.classList.remove('live', 'embed'); p.soundSet = false; clearTimeout(p.check);
   const at = p.want = p.time, still = p.paused; p.on = still ? false : undefined; p.el.classList.remove('on'); labelPlay(); p.time = 0; p.paused = false;
   const title = el('b', '', (p.queue && !p.solo ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title), more = btn('⋯', () => panelMenu(more, p, t), '', 'More'); title.title = t.title;
@@ -978,7 +1030,7 @@ async function show(p) {
   if (src.origin === YT) f.onload = () => f.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', YT);
   // Posts and music players have no fixed shape; short videos are tall.
   setRatio(p, /platform\.twitter|embed\.reddit|soundcloud|spotify|podcasts\.apple|mixcloud|instagram/.test(src.hostname) ? null : /tiktok/.test(src.hostname) || /\/shorts\//.test(t.v.url) ? 9 / 16 : 16 / 9);
-  f.src = src.href; p.screen.replaceChildren(f, shield); p.el.classList.add('embed', 'live');
+  f.src = src.href; p.screen.replaceChildren(f, shield); p.el.classList.add('embed', 'live'); dress(p);
   if (src.hostname === 'platform.twitter.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? ' + (why || 'X hides some posts from people who aren’t signed in, such as age-restricted ones.')) }, 6000);
   if (src.hostname === 'embed.reddit.com') p.timer = setTimeout(() => { if (!p.dead && turn === p.turn) xNote(p, t, 'Not showing? ' + (why || 'Reddit hides some posts from people who aren’t signed in.')) }, 6000);
 }
@@ -1128,10 +1180,14 @@ function shrink(p, i) {
 }
 let vList = [], vAt = 0;
 function openViewer(ref, list) { vList = list.filter(t => t.img); vAt = vList.findIndex(t => t.ref === ref); $('viewer').showModal(); drawViewer() }
-function drawViewer() { const t = vList[vAt]; $('viewImg').src = t.img; $('viewImg').alt = $('vName').textContent = t.title; $('vPrev').disabled = !vAt; $('vNext').disabled = vAt === vList.length - 1 }
+async function drawViewer() {
+  const t = vList[vAt], e = editOf(t.ref), i = $('viewImg'), asIs = JSON.stringify(e) === JSON.stringify(PLAIN); i.src = t.img;
+  if (!asIs) loaded(t.img).then(m => { if (vList[vAt] === t && $('viewer').open) i.src = drawn(m, m.naturalWidth, m.naturalHeight, e, 2600).toDataURL('image/jpeg', .92) }).catch(() => { });
+  $('viewImg').alt = $('vName').textContent = t.title; $('vPrev').disabled = !vAt; $('vNext').disabled = vAt === vList.length - 1 }
 const vMove = n => { if (vList[vAt + n]) { vAt += n; drawViewer() } };
 $('vPrev').onclick = () => vMove(-1); $('vNext').onclick = () => vMove(1);
 $('viewer').onkeydown = e => { if (e.key === 'ArrowLeft') vMove(-1); if (e.key === 'ArrowRight') vMove(1) };
+$('vEdit').onclick = () => openEditor(vList[vAt].ref);
 $('vWork').onclick = () => { $('viewer').close(); play([vList[vAt].ref]) };
 $('vList').onclick = () => { $('viewer').close(); choosePlaylist([vList[vAt].ref]) };
 async function pickFolder(title) {
@@ -1141,6 +1197,121 @@ async function pickFolder(title) {
 async function addFolder() { try { const path = await pickFolder('Choose a photo folder'); if (!path) return; photos = (await api('add-folder', { path })).photos; await refresh(); draw() } catch (e) { toast(e.message) } }
 function folderMenu(b) {
   menu(b, [['Add a folder…', addFolder], ['Check for new photos', rescan], ...S.folders.map(f => ['Stop showing ' + f, async () => { try { photos = (await api('remove-folder', { path: f })).photos; await refresh(); draw() } catch (e) { toast(e.message) } }])]);
+}
+
+/* ---------- the editor ---------- */
+const loaded = src => new Promise((done, fail) => { const i = new Image(); i.onload = () => done(i); i.onerror = () => fail(Error('The picture could not be opened.')); i.src = src });
+const canEdit = (p, t) => !!(t.img || t.v?.kind !== 'audio' && p.screen.querySelector('video'));
+const SLIDERS = [['light', 'Brightness', 30, 170], ['contrast', 'Contrast', 30, 170], ['color', 'Color', 0, 200], ['warm', 'Warmth', -100, 100], ['sharp', 'Sharpness', 0, 100], ['blur', 'Blur', 0, 100]];
+const LOOKS = [['None', {}], ['Vivid', { contrast: 112, color: 135 }], ['Soft', { light: 106, contrast: 86, color: 92 }], ['Warm', { warm: 50, color: 108 }], ['Cool', { warm: -50 }], ['Faded', { light: 110, contrast: 76, color: 70 }], ['Old', { color: 30, warm: 90, contrast: 92 }], ['Black and white', { color: 0, contrast: 112 }]];
+const SHAPES = [['Free', 0], ['Original', -1], ['1:1', 1], ['4:3', 4 / 3], ['3:2', 3 / 2], ['16:9', 16 / 9], ['3:4', 3 / 4], ['2:3', 2 / 3], ['9:16', 9 / 16]];
+async function openEditor(ref, p) {
+  const t = thing(ref), d = $('editDlg'); if (!t || d.open) return; let src, w, h;
+  try {
+    if (t.img) { src = await loaded(t.img); w = src.naturalWidth; h = src.naturalHeight }
+    else { const m = p.screen.querySelector('video'); w = m.videoWidth; h = m.videoHeight; if (!w) return toast('Wait for the picture to appear, then try again.'); src = drawn(m, w, h, PLAIN); src.getContext('2d').getImageData(0, 0, 1, 1) }
+  } catch (x) { return toast(x.name === 'SecurityError' ? 'This website doesn’t let its video be edited here. Download it first.' : x.message) }
+  // Editing uses a smaller one, so that the sliders keep up.
+  const small = Math.max(w, h) > 1600 ? drawn(src, w, h, PLAIN, 1600) : src, sw = small.width, sh = small.height;
+  let e = editOf(ref), mode = 'crop', shape = 0, held = false; const past = [], keep = () => { past.push(JSON.stringify(e)); undo.disabled = false };
+  const area = el('div', 'edArea'), side = el('div', 'edSide'), box = el('div', 'edCrop'), hold = el('div', 'edHold');
+  const frame = () => { const q = e.rot % 180; return [q ? h : w, q ? w : h] };
+  const put = () => { const c = e.crop || WHOLE; Object.assign(box.style, { left: c.x * 100 + '%', top: c.y * 100 + '%', width: c.w * 100 + '%', height: c.h * 100 + '%' }); const [W, H] = frame(); size.textContent = Math.round(c.w * W) + ' × ' + Math.round(c.h * H) };
+  const draw = () => {
+    const c = drawn(small, sw, sh, e, 1600, mode === 'crop'); c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Preview'); hold.replaceChildren(c, ...(mode === 'crop' ? [box] : []));
+    const k = Math.min((area.clientWidth - 40) / c.width, (area.clientHeight - 40) / c.height); hold.style.width = c.width * k + 'px'; hold.style.height = c.height * k + 'px'; put();
+  };
+  /* The crop, as left, top, right and bottom, in parts of the frame. */
+  const want = () => { const [W, H] = frame(); return shape === -1 ? W / H : shape };
+  const setCrop = c => { e.crop = c.w > .999 && c.h > .999 ? undefined : c; put() };
+  const fitShape = () => { const a = want(); if (!a) return; const [W, H] = frame(), q = a * H / W, cw = Math.min(1, q), ch = cw / q; setCrop({ x: (1 - cw) / 2, y: (1 - ch) / 2, w: cw, h: ch }) };
+  function resize(how, dx, dy, o) {
+    const limit = (v, a, b) => Math.min(b, Math.max(a, v)), min = .03;
+    if (!how) return setCrop({ ...o, x: limit(o.x + dx, 0, 1 - o.w), y: limit(o.y + dy, 0, 1 - o.h) });
+    let l = o.x, top = o.y, r = o.x + o.w, b = o.y + o.h;
+    if (how.includes('w')) l = limit(l + dx, 0, r - min); if (how.includes('e')) r = limit(r + dx, l + min, 1); if (how.includes('n')) top = limit(top + dy, 0, b - min); if (how.includes('s')) b = limit(b + dy, top + min, 1);
+    const a = want(); if (a) {
+      const [W, H] = frame(), q = a * H / W, mx = o.x + o.w / 2, my = o.y + o.h / 2, roomX = how.includes('w') ? r : how.includes('e') ? 1 - l : 2 * Math.min(mx, 1 - mx), roomY = how.includes('n') ? b : how.includes('s') ? 1 - top : 2 * Math.min(my, 1 - my);
+      let cw = how === 'n' || how === 's' ? (b - top) * q : how.length === 2 ? Math.max(r - l, (b - top) * q) : r - l; cw = Math.min(cw, roomX, roomY * q); const ch = cw / q;
+      if (how.includes('w')) l = r - cw; else if (how.includes('e')) r = l + cw; else { l = mx - cw / 2; r = l + cw } if (how.includes('n')) top = b - ch; else if (how.includes('s')) b = top + ch; else { top = my - ch / 2; b = top + ch }
+    }
+    setCrop({ x: l, y: top, w: r - l, h: b - top });
+  }
+  box.tabIndex = 0; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Crop. Arrow keys move it, and with Shift change its size.'); ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].forEach(k => { const g = el('i', k); g.dataset.how = k; box.append(g) });
+  box.onpointerdown = ev => { if (ev.button) return; ev.preventDefault(); box.focus(); box.setPointerCapture(ev.pointerId); const o = { ...(e.crop || WHOLE) }, how = ev.target.dataset.how || '', x = ev.clientX, y = ev.clientY; let first = true;
+    box.onpointermove = m => { if (first) { keep(); first = false } resize(how, (m.clientX - x) / hold.clientWidth, (m.clientY - y) / hold.clientHeight, o) }; box.onpointerup = box.onpointercancel = () => { box.onpointermove = null } };
+  box.onkeydown = ev => { const by = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowUp: [0, -.01], ArrowDown: [0, .01] }[ev.key]; if (!by) return; ev.preventDefault(); keep(); resize(ev.shiftKey ? by[0] ? 'e' : 's' : '', ...by, { ...(e.crop || WHOLE) }) };
+  const turn = by => { keep(); const c = e.crop; e.rot = (e.rot + by * e.fx * e.fy + 360) % 360; if (c) e.crop = by > 0 ? { x: 1 - c.y - c.h, y: c.x, w: c.h, h: c.w } : { x: c.y, y: 1 - c.x - c.w, w: c.h, h: c.w }; if (shape > 0) { shape = 1 / shape; if (!SHAPES.some(s => Math.abs(s[1] - shape) < .01)) shape = 0 } panel(); draw() };
+  const flip = k => { keep(); e[k] *= -1; const c = e.crop; if (c) e.crop = k === 'fx' ? { ...c, x: 1 - c.x - c.w } : { ...c, y: 1 - c.y - c.h }; draw() };
+  const slider = (k, name, low, high) => { const l = el('label', 'edRow'), i = el('input'), n = el('span'); i.type = 'range'; i.min = low; i.max = high; i.step = k === 'tilt' ? .5 : 1; i.value = e[k]; const tell = () => { n.textContent = k === 'tilt' ? i.value + '°' : i.value - PLAIN[k] }; tell(); i.setAttribute('aria-label', name);
+    i.oninput = () => { if (!held) { keep(); held = true } e[k] = +i.value; tell(); draw() }; i.onchange = () => { held = false }; i.ondblclick = () => { keep(); i.value = e[k] = PLAIN[k]; tell(); draw() }; l.append(el('span', '', name), i, n); return l };
+  const row = (...b) => { const x = el('div', 'edBtns'); x.append(...b); return x }, pick = (name, on, fn) => { const b = btn(name, fn); b.setAttribute('aria-pressed', on); return b }, size = el('span', 'edSize');
+  const panel = () => {
+    const tabs = row(pick('Crop and turn', mode === 'crop', () => { mode = 'crop'; panel(); draw() }), pick('Colors', mode === 'look', () => { mode = 'look'; panel(); draw() })); tabs.classList.add('edTabs');
+    side.replaceChildren(tabs, ...(mode === 'crop' ? [el('h3', '', 'Shape'), row(...SHAPES.map(([n, v]) => pick(n, Math.abs(shape - v) < .001, () => { keep(); shape = v; fitShape(); panel(); draw() }))), size, el('h3', '', 'Turn'), row(btn('↺ Left', () => turn(-90)), btn('↻ Right', () => turn(90)), btn('⇆ Mirror', () => flip('fx')), btn('⇅ Upside down', () => flip('fy'))), slider('tilt', 'Straighten', -45, 45)]
+      : [el('h3', '', 'Look'), row(...LOOKS.map(([n, v]) => pick(n, SLIDERS.every(([k]) => e[k] === (v[k] ?? PLAIN[k])), () => { keep(); SLIDERS.forEach(([k]) => { e[k] = v[k] ?? PLAIN[k] }); panel(); draw() }))), el('h3', '', 'Adjust'), ...SLIDERS.map(a => slider(...a))]));
+  };
+  const undo = btn('Undo', () => { if (past.length) { e = JSON.parse(past.pop()); undo.disabled = !past.length; panel(); draw() } }); undo.disabled = true;
+  const reset = btn('Start over', () => { keep(); e = { ...PLAIN }; shape = 0; panel(); draw() }), plain = () => JSON.stringify({ ...e, crop: undefined }) === JSON.stringify(PLAIN) && !e.crop;
+  const done = btn('Save', async () => {
+    done.disabled = true; if (!await act('edit', { ref, edit: plain() ? null : e })) { done.disabled = false; return }
+    // The small picture in the library should look the same. One that is only known from its small picture is left alone.
+    try {
+      if (t.p) { const p2 = photos.find(x => x.id === t.p.id), c = drawn(src, w, h, e, 700); await api('photo-thumb', { id: t.p.id, data: c.toDataURL('image/jpeg', .85).split(',')[1] }); if (p2) { p2.small = true; p2.turned = Date.now() } draw2() }
+      else if (t.img && t.v.hasFile) await act('update', { id: t.v.id, frame: drawn(src, w, h, e, 960).toDataURL('image/jpeg', .88).split(',')[1] });
+    } catch { } d.close(); toast(plain() ? 'Shown as it is again' : 'Saved. The original file is unchanged.'); if ($('viewer').open) drawViewer();
+  }, 'btn go');
+  const draw2 = () => { if (view !== 'work') drawGrid() };
+  const copy = btn(t.img ? 'Save as a new picture' : 'Save this frame as a picture', async () => {
+    copy.disabled = true;
+    try {
+      const png = !/\.jpe?g$/i.test(t.p?.name || '') && t.v?.kind === 'photo' && /\.png(\?|$)/i.test(t.v.url || ''), blob = await new Promise(r => drawn(src, w, h, e).toBlob(r, png ? 'image/png' : 'image/jpeg', .94)); if (!blob) throw Error('That picture is too large to save.');
+      const pl = playlist(), r = await sendFile(new File([blob], (t.title.replace(/\.\w{3,4}$/, '').slice(0, 70) || 'Picture') + (t.img ? ' (edited)' : ' (frame)') + (png ? '.png' : '.jpg')), pl ? pl.id : '', () => { }); d.close(); await filesAdded(r); if (view === 'work' && r.ids.length) play(r.ids.map(id => 'v:' + id));
+    } catch (x) { toast(x.message) } copy.disabled = false;
+  });
+  const foot = el('div', 'edFoot'); foot.append(undo, reset, copy, btn('Cancel', () => d.close()), done); area.append(hold);
+  const head = el('div', 'edHead'); head.append(el('h2', '', 'Edit'), el('span', '', t.title)); d.replaceChildren(head, area, side, foot); panel(); bringAlong(d); d.showModal(); draw();
+  const watch = new ResizeObserver(() => draw()); watch.observe(area); d.onclose = () => { watch.disconnect(); d.replaceChildren() };
+  d.onkeydown = ev => { if (ev.ctrlKey && ev.key.toLowerCase() === 'z') { ev.preventDefault(); undo.click() } ev.stopPropagation() };
+}
+
+/* ---------- the Shelf ---------- */
+/* Every profile has one: things set aside for later. In a workspace it can stand beside the videos, and there it can
+   also show any other part of the library to drag from. Whether it is open, and its width, are kept for next time. */
+const kept = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v) } catch { } return null };
+let shelfFrom = 'shelf', shelfFind = '', shelfSig = '', shelfMore = 0;
+async function toShelf(refs) { const fresh = refs.filter(r => !S.shelf.refs.includes(r)); if (!fresh.length) return toast('Already on the Shelf'); if (await act('playlist', { id: 'shelf', add: fresh })) toast(fresh.length === 1 ? 'Put on the Shelf' : fresh.length + ' put on the Shelf') }
+function showShelf(on) { $('shelf').hidden = $('shelfGrip').hidden = !on; kept('shelf', on ? 1 : 0); drawTop(); drawShelf() }
+/* What another section has, without going there. */
+function listOf(v) { const was = view; view = v; try { return current(true) } finally { view = was } }
+function drawShelf() {
+  const box = $('shelf'); if (box.hidden || dragging) return;
+  const from = [['shelf', 'Shelf'], ...VIEWS.filter(v => v[0] !== 'src').map(([id, n]) => [id, n])], sites = sources().map(s => ['src:' + s.id, s.name]), lists = S.playlists.map(p => ['pl:' + p.id, p.name]), tags = allTags().map(t => ['tag:' + t.name, t.name]);
+  if (![...from, ...sites, ...lists, ...tags].some(x => x[0] === shelfFrom)) shelfFrom = 'shelf';
+  const words = shelfFind.toLowerCase().split(/\s+/).filter(Boolean), all = listOf(shelfFrom).filter(t => words.every(w => (t.title + ' ' + (t.v ? t.v.tags.join(' ') + ' ' + t.v.author : '')).toLowerCase().includes(w))), list = all.slice(0, PAGE * (1 + shelfMore));
+  const sig = JSON.stringify([shelfFrom, shelfFind, all.length, from, sites, lists, tags, list.map(t => [t.ref, t.title, t.pic])]); if (sig === shelfSig && box.firstChild) return; shelfSig = sig;
+  let head = box.querySelector('.shTop'); if (!head) {
+    head = el('div', 'shTop'); const pick = el('select'), find = el('input'); pick.setAttribute('aria-label', 'What to show here'); find.type = 'search'; find.placeholder = 'Search'; find.setAttribute('aria-label', 'Search here');
+    pick.onchange = () => { shelfFrom = pick.value; shelfMore = 0; drawShelf(); box.querySelector('.shList').scrollTop = 0 }; find.oninput = () => { shelfFind = find.value; shelfMore = 0; drawShelf() };
+    head.append(pick, btn('✕', () => showShelf(false), '', 'Close the Shelf'), find); box.append(head, el('div', 'shList'));
+  }
+  const pick = head.querySelector('select'), group = (name, l) => { if (!l.length) return []; const g = el('optgroup'); g.label = name; g.append(...l.map(opt)); return [g] }, opt = ([id, n]) => { const o = el('option', '', n); o.value = id; return o };
+  pick.replaceChildren(...from.slice(0, 1).map(opt), ...group('Library', from.slice(1)), ...group('Sources', sites), ...group('Playlists', lists), ...group('Tags', tags)); pick.value = shelfFrom;
+  const own = shelfFrom === 'shelf' ? S.shelf : null, grid = box.querySelector('.shList'), at = grid.scrollTop;
+  grid.replaceChildren(...list.map(t => shelfTile(t, own)), ...(all.length > list.length ? [btn('Show more', () => { shelfMore++; drawShelf() }, 'btn')] : []));
+  if (!list.length) grid.append(el('p', '', words.length ? 'No matches.' : own ? 'Drag things here from your other tabs, from the workspace, or from a web page. Then drag them out when you want them.' : 'Nothing here yet.')); grid.scrollTop = at;
+}
+function shelfTile(t, own) {
+  const c = el('article', 'shTile'), pic = btn('', () => play([t.ref]), 'pic', t.title); c.title = t.title; if (t.pic) pic.append(picture(t.pic)); else { pic.classList.add('none'); pic.textContent = t.title }
+  c.append(pic, el('span', '', t.title)); if (own) c.append(btn('✕', () => act('playlist', { id: 'shelf', refs: own.refs.filter(r => r !== t.ref) }), 'off', 'Take “' + t.title + '” off the Shelf'));
+  c.oncontextmenu = e => { e.preventDefault(); menu({ left: e.clientX, top: e.clientY, bottom: e.clientY }, fullMenu(t, own)) }; makeDraggable(c, t, own); return c;
+}
+{
+  const box = $('shelf'), grip = $('shelfGrip'), width = w => { w = Math.round(Math.min(innerWidth * .5, Math.max(150, w))); box.style.width = w + 'px'; grip.setAttribute('aria-valuenow', w); return w };
+  width(+kept('shelfWidth') || 230); if (kept('shelf') === '1') box.hidden = grip.hidden = false;
+  grip.onpointerdown = e => { e.preventDefault(); grip.setPointerCapture(e.pointerId); const from = e.clientX - box.offsetWidth; grip.onpointermove = m => width(m.clientX - from); grip.onpointerup = grip.onpointercancel = () => { grip.onpointermove = null; kept('shelfWidth', box.offsetWidth) } };
+  grip.onkeydown = e => { const by = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (by) { e.preventDefault(); kept('shelfWidth', width(box.offsetWidth + by)) } };
+  box.addEventListener('dragover', () => box.classList.add('drop')); box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop') }); addEventListener('drop', () => box.classList.remove('drop'), true); addEventListener('dragend', () => box.classList.remove('drop'), true);
 }
 
 /* ---------- add and edit ---------- */
@@ -1166,14 +1337,14 @@ function sendFile(f, to, progress) {
   });
 }
 const KNOWN = /\.(mp4|m4v|webm|mov|ogv|mkv|mp3|m4a|aac|ogg|oga|opus|wav|flac|jpe?g|png|gif|webp|avif|bmp)$/i;
-async function dropFiles(files) {
-  const pl = playlist(), to = pl ? pl.id : '', inWork = view === 'work', sum = { added: 0, duplicates: 0, skipped: [], ids: [] };
+async function dropFiles(files, spot) {
+  const pl = playlist(), to = spot?.shelf ? 'shelf' : pl ? pl.id : '', inWork = view === 'work', sum = { added: 0, duplicates: 0, skipped: [], ids: [] };
   for (const [n, f] of [...files].entries()) {
     if (!KNOWN.test(f.name)) { sum.skipped.push(f.name); continue }
     const say = k => toast(`Copying ${f.name}${files.length > 1 ? ` (${n + 1} of ${files.length})` : ''}: ${Math.round(k * 100)}%`); let last = 0; say(0);
     try { const r = await sendFile(f, to, k => { if (Date.now() - last > 400) { last = Date.now(); say(k) } }); sum.added += r.added; sum.ids.push(...r.ids) } catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 2500)) }
   }
-  await filesAdded(sum); if (inWork && sum.ids.length) play(sum.ids.map(id => 'v:' + id));
+  await filesAdded(sum); if (inWork && view === 'work' && sum.ids.length) openAt(sum.ids.map(id => 'v:' + id), spot);
 }
 /* Pictures, and links, can also be dragged in from a web page in any browser. */
 let fromHere = false; addEventListener('dragstart', () => { fromHere = true }, true); addEventListener('dragend', () => { fromHere = false }, true);
@@ -1186,20 +1357,25 @@ function fromPage(data) {
   if (!src && (/^data:image\//i.test(uri) || /\.(jpe?g|png|gif|webp|avif)(\?|$)/i.test(uri))) src = uri;
   return src.startsWith(location.origin) ? null : { src, title: img?.getAttribute('alt') || '', link: /^http/i.test(uri) ? uri : '' };
 }
-async function dropFromPage({ src, title, link }, files) {
-  const pl = playlist(), to = pl ? pl.id : '', inWork = view === 'work';
+async function dropFromPage({ src, title, link }, files, spot) {
+  const pl = playlist(), to = spot?.shelf ? 'shelf' : pl ? pl.id : '', inWork = view === 'work';
   try {
-    if (!src) { const r = await api('add', { text: link, playlist: to }); await refresh(); tell('changed'); return toast(r.added ? 'Added the link' : r.duplicates ? 'Already in your library' : 'That can’t be added.') }
-    toast('Getting the picture…'); const r = await filesAdded(await api('add-image', { src, title, playlist: to })); if (inWork && r.ids.length) play(r.ids.map(id => 'v:' + id));
-  } catch (e) { files.length ? dropFiles(files) : toast(e.message) } // some browsers also hand over the picture itself
+    const open = r => { if (inWork && view === 'work' && r.ids.length) openAt(r.ids.map(id => 'v:' + id), spot) };
+    const byLink = async () => { const r = await api('add', { text: link, playlist: to }); await refresh(); tell('changed'); open(r); toast(r.added ? 'Added the link' : r.duplicates ? 'Already in your library' : 'That can’t be added.') };
+    if (!src) return await byLink();
+    toast('Getting the picture…'); const r = await filesAdded(await api('add-image', { src, title, playlist: to })); open(r);
+    // A video's picture on a website is usually a link to that video.
+    if (link && link.split('#')[0] !== src.split('#')[0] && r.ids.length) toast(r.added ? 'Added the picture' : 'That picture is already in your library', 'Use its link instead', async () => {
+      try { if (r.added) { everyPanel().filter(p => p.ref === 'v:' + r.ids[0]).forEach(closePanel); await api('delete', { id: r.ids[0], file: true }) } await byLink() } catch (e) { toast(e.message) } });
+  } catch (e) { files.length ? dropFiles(files, spot) : toast(e.message) } // some browsers also hand over the picture itself
 }
 let hintTimer;
 addEventListener('dragover', e => { if (!droppable(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = e.dataTransfer.effectAllowed === 'link' ? 'link' : 'copy'; $('dropHint').hidden = false; dropping(true); clearTimeout(hintTimer); hintTimer = setTimeout(() => { $('dropHint').hidden = true; dropping(false) }, 250) });
 addEventListener('drop', e => {
   if (!droppable(e)) return; e.preventDefault(); if ($('addDlg').open) $('addDlg').close();
   const files = [...e.dataTransfer.files], page = e.dataTransfer.types.includes('text/uri-list') || e.dataTransfer.types.includes('text/html') ? fromPage(e.dataTransfer) : {};
-  if (page === null) return; if (page.src || page.link) return dropFromPage(page, files.filter(f => KNOWN.test(f.name)));
-  const text = files.find(f => /\.txt$/i.test(f.name)); if (text && files.length === 1) { $('addBtn').click(); readLinks(text) } else if (files.length) dropFiles(files);
+  const spot = { clientX: e.clientX, clientY: e.clientY, shelf: !!e.target.closest?.('#shelf') }; if (page === null) return; if (page.src || page.link) return dropFromPage(page, files.filter(f => KNOWN.test(f.name)), spot);
+  const text = files.find(f => /\.txt$/i.test(f.name)); if (text && files.length === 1) { $('addBtn').click(); readLinks(text) } else if (files.length) dropFiles(files, spot);
 });
 
 /* Items with a file but no picture get one here: a frame from the video, or a small copy of the photo. */
