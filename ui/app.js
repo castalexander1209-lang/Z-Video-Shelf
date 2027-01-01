@@ -738,7 +738,7 @@ function still(p) {
   const t = thing(p.ref), m = p.screen.querySelector('video,img'); if (S.settings.drag === 'outline') return '';
   try {
     const w = m.videoWidth || m.naturalWidth, h = m.videoHeight || m.naturalHeight; if (!w) throw 0;
-    return drawn(m, w, h, editOf(p.ref), 900).toDataURL('image/jpeg', .75);
+    return drawn(m, w, h, editOf(p.ref), 900).toDataURL(m.src.startsWith('blob:') ? 'image/png' : 'image/jpeg', .75);
   } catch { return t?.pic || '' }
 }
 /* Where every window's page is on the desktop: l and t in desktop units, k units to one of the page's own pixels.
@@ -956,7 +956,7 @@ function step(p, by) { const n = p.i + by; if (!p.queue || p.dead || n < 0 || n 
 /* ---------- how pictures and videos are shown ---------- */
 /* Crops and adjustments are kept with the item and applied while showing it, so the file stays as it is.
    First comes the picture, turned and straightened in a frame it always fills. The crop is a part of that frame. */
-const PLAIN = { light: 100, contrast: 100, color: 100, warm: 0, sharp: 0, blur: 0, tilt: 0, rot: 0, fx: 1, fy: 1 }, WHOLE = { x: 0, y: 0, w: 1, h: 1 };
+const PLAIN = { light: 100, contrast: 100, color: 100, warm: 0, sharp: 0, blur: 0, tilt: 0, rot: 0, fx: 1, fy: 1, bg: '', bgTol: 0, bgAll: false }, WHOLE = { x: 0, y: 0, w: 1, h: 1 };
 function editOf(ref) { if (ref[0] === 'p') return { ...PLAIN, ...S.photoEdits?.[ref.slice(2)] }; const v = item(ref.slice(2)); return { ...PLAIN, ...v?.edit, color: v?.color ?? 100 } }
 const shaped = (ratio, e) => { const c = e.crop || WHOLE; return (e.rot % 180 ? 1 / ratio : ratio) * c.w / c.h };
 /* Straightening zooms in just enough to leave no empty corners. */
@@ -972,10 +972,61 @@ function filterOf(e, unit) {
   }
   if (e.blur) f.push(`blur(${unit(e.blur * .02)})`); return f.join(' ');
 }
+/* ---------- plain backgrounds ---------- */
+/* Which background to take away from a photo, as "color strength everywhere". Nothing for videos and moving pictures. */
+const stillPhoto = t => !!t?.img && (t.v ? t.v.kind === 'photo' : !isGif(t.p));
+function cutFor(t, e) {
+  if (!stillPhoto(t) || e.bg === 'keep') return ''; const all = S.settings.bg || 'off', color = e.bg || (all === 'off' ? '' : 'auto-' + all); return color && [color, e.bgTol || S.settings.bgTol || 40, e.bgAll ? 1 : 0].join(' ');
+}
+/* Takes away the white or black that reaches in from the edges, or all of it. Returns nothing when the photo has no such
+   background. What is half background, like the rim of a soft edge, gets half see-through and loses the color. */
+function cutOut(src, w, h, how, max = 2600) {
+  let [color, strength, all] = how.split(' '); const top = 8 + strength * 1.2, low = top * .35, k = Math.min(1, max / Math.max(w, h)), W = Math.max(1, Math.round(w * k)), H = Math.max(1, Math.round(h * k));
+  const c = el('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, W, H); const img = x.getImageData(0, 0, W, H), d = img.data, n = W * H;
+  const white = i => 255 - Math.min(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]), black = i => Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+  const rim = []; for (let i = 0; i < W; i++) rim.push(i, n - W + i); for (let i = 1; i < H - 1; i++) rim.push(i * W, i * W + W - 1);
+  if (color.startsWith('auto')) { // most of the rim has to be that color
+    const share = far => rim.reduce((a, i) => a + (d[i * 4 + 3] > 128 && far(i) < top), 0) / rim.length, want = color.slice(5), a = want === 'black' ? 0 : share(white), b = want === 'white' ? 0 : share(black); if (Math.max(a, b) < .5) return null; color = a >= b ? 'white' : 'black';
+  }
+  const far = color === 'white' ? white : black, base = color === 'white' ? 255 : 0, seen = new Uint8Array(n), queue = new Uint32Array(n); let end = 0;
+  const add = i => { if (!seen[i] && far(i) < top) { seen[i] = 1; queue[end++] = i } };
+  if (+all) for (let i = 0; i < n; i++) add(i); else { rim.forEach(add); for (let at = 0; at < end; at++) { const i = queue[at], m = i % W; if (m) add(i - 1); if (m < W - 1) add(i + 1); if (i >= W) add(i - W); if (i < n - W) add(i + W) } }
+  const next = i => { const m = i % W, l = []; if (m) l.push(i - 1); if (m < W - 1) l.push(i + 1); if (i >= W) l.push(i - W); if (i < n - W) l.push(i + W); return l };
+  // The rim of the subject is mixed with the background. Going in from it finds the subject's own color, and coming back
+  // out each pixel gets that color, as see-through as it was mixed. An outline of another color isn't a mix, so it stays.
+  const layers = [[], [], [], []], deep = new Uint8Array(n); let edge = []; for (let at = 0; at < end; at++) edge.push(...next(queue[at]).filter(i => !seen[i]));
+  for (let k = 0; k < 4; k++) { const more = []; for (const i of edge) if (!deep[i]) { deep[i] = k + 1; layers[k].push(i); more.push(...next(i).filter(j => !seen[j] && !deep[j])) } edge = more }
+  const own = new Map(), done = new Set(), far3 = f => color === 'white' ? 255 - Math.min(...f) : Math.max(...f); layers[3].forEach(i => own.set(i, [d[i * 4], d[i * 4 + 1], d[i * 4 + 2]]));
+  const settle = i => {
+    const from = next(i).find(j => own.has(j)); if (from === undefined) return false; const f = own.get(from), a = Math.min(1, far(i) / Math.max(1, far3(f))), q = i * 4;
+    if (Math.abs(a * f[0] + (1 - a) * base - d[q]) + Math.abs(a * f[1] + (1 - a) * base - d[q + 1]) + Math.abs(a * f[2] + (1 - a) * base - d[q + 2]) > 60) { own.set(i, [d[q], d[q + 1], d[q + 2]]); return true }
+    own.set(i, f); done.add(i); fixed.push([q, f, a]); return true;
+  }, fixed = [];
+  for (let k = 2; k >= 0; k--) layers[k].forEach(settle);
+  let ring = layers[0]; for (let k = 0; k < 3; k++) { const more = new Set(); for (const i of ring) for (const j of next(i)) if (seen[j] === 1) { seen[j] = 2; more.add(j) } ring = [...more].filter(i => far(i) > low * .5 && settle(i)) }
+  for (let at = 0; at < end; at++) {
+    const i = queue[at] * 4, a = Math.max(0, (far(queue[at]) - low) / (top - low)); if (done.has(queue[at])) continue; d[i + 3] *= a; if (a > .02) for (let j = i; j < i + 3; j++) d[j] = (d[j] - (1 - a) * base) / a;
+  }
+  for (const [q, f, a] of fixed) { d[q] = f[0]; d[q + 1] = f[1]; d[q + 2] = f[2]; d[q + 3] *= a }
+  x.putImageData(img, 0, 0); return c;
+}
+/* One at a time, and kept for when the same photo is opened again. */
+const cuts = new Map(); let cutting = Promise.resolve();
+function cutPicture(src, how) {
+  const key = src + ' ' + how; if (!cuts.has(key)) {
+    cuts.set(key, cutting = cutting.catch(() => { }).then(async () => { const i = await loaded(src), c = cutOut(i, i.naturalWidth, i.naturalHeight, how); await new Promise(r => setTimeout(r)); return c ? URL.createObjectURL(await new Promise(r => c.toBlob(r))) : src }));
+    if (cuts.size > 60) { const [old, job] = cuts.entries().next().value; cuts.delete(old); job.then(u => u.startsWith('blob:') && URL.revokeObjectURL(u), () => { }) }
+  }
+  return cuts.get(key);
+}
+function background(p, m) {
+  const t = thing(p.ref), how = cutFor(t, editOf(p.ref)); if (!t?.img || (m.dataset.cut || '') === how) return; m.dataset.cut = how; const same = () => m.dataset.cut === how && m.isConnected;
+  if (!how) { m.src = t.img; return } cutPicture(t.img, how).then(u => { if (same() && m.src !== u) m.src = u }).catch(() => { });
+}
 /* Applies it to a player, whatever it is showing. Players from websites only get the colors. */
 function dress(p) {
   const e = editOf(p.ref), m = p.screen.querySelector(':scope>video,:scope>img,:scope>iframe'), site = p.el.classList.contains('embed'), moved = !site && !!(e.crop || e.rot || e.tilt || e.fx < 0 || e.fy < 0);
-  p.el.classList.toggle('edited', moved || !!e.blur); if (!m) { if (p.natural) reshape(p, p.natural); return } const st = m.style; st.filter = filterOf(e, n => n + 'cqw');
+  p.el.classList.toggle('edited', moved || !!e.blur); if (!m) { if (p.natural) reshape(p, p.natural); return } if (m.tagName === 'IMG') background(p, m); const st = m.style; st.filter = filterOf(e, n => n + 'cqw');
   if (moved && p.natural) {
     const c = e.crop || WHOLE, k = cover(e, p.natural), side = e.rot % 180, W = 100 / c.w, H = 100 / c.h;
     Object.assign(st, { left: (.5 - c.x) * W + '%', top: (.5 - c.y) * H + '%', width: side ? H + 'cqh' : W + '%', height: side ? W + 'cqw' : H + '%', maxWidth: 'none', transform: `translate(-50%,-50%) scale(${e.fx * k},${e.fy * k}) rotate(${e.rot + e.tilt}deg)` });
@@ -1239,8 +1290,8 @@ function shrink(p, i) {
 let vList = [], vAt = 0;
 function openViewer(ref, list) { vList = list.filter(t => t.img); vAt = vList.findIndex(t => t.ref === ref); $('viewer').showModal(); drawViewer() }
 async function drawViewer() {
-  const t = vList[vAt], e = editOf(t.ref), i = $('viewImg'), asIs = JSON.stringify(e) === JSON.stringify(PLAIN); i.src = t.img;
-  if (!asIs) loaded(t.img).then(m => { if (vList[vAt] === t && $('viewer').open) i.src = drawn(m, m.naturalWidth, m.naturalHeight, e, 2600).toDataURL('image/jpeg', .92) }).catch(() => { });
+  const t = vList[vAt], e = editOf(t.ref), i = $('viewImg'), how = cutFor(t, e), asIs = !how && JSON.stringify(e) === JSON.stringify(PLAIN); i.src = t.img; $('viewer').classList.toggle('cut', !!how);
+  if (!asIs) loaded(t.img).then(m => { if (vList[vAt] === t && $('viewer').open) { const c = how && cutOut(m, m.naturalWidth, m.naturalHeight, how); i.src = drawn(c || m, m.naturalWidth, m.naturalHeight, e, 2600).toDataURL(c ? 'image/png' : 'image/jpeg', .92) } }).catch(() => { });
   $('viewImg').alt = $('vName').textContent = t.title; $('vPrev').disabled = !vAt; $('vNext').disabled = vAt === vList.length - 1 }
 const vMove = n => { if (vList[vAt + n]) { vAt += n; drawViewer() } };
 $('vPrev').onclick = () => vMove(-1); $('vNext').onclick = () => vMove(1);
@@ -1271,12 +1322,13 @@ async function openEditor(ref, p) {
   } catch (x) { return toast(x.name === 'SecurityError' ? 'This website doesn’t let its video be edited here. Download it first.' : x.message) }
   // Editing uses a smaller one, so that the sliders keep up.
   const small = Math.max(w, h) > 1600 ? drawn(src, w, h, PLAIN, 1600) : src, sw = small.width, sh = small.height;
+  let base = small, cutNow = ''; const still = stillPhoto(t), recut = () => { const how = cutFor(t, e); if (how !== cutNow) { cutNow = how; base = how && cutOut(small, sw, sh, how) || small } };
   let e = editOf(ref), mode = 'crop', shape = 0, held = false; const past = [], keep = () => { past.push(JSON.stringify(e)); undo.disabled = false };
   const area = el('div', 'edArea'), side = el('div', 'edSide'), box = el('div', 'edCrop'), hold = el('div', 'edHold');
   const frame = () => { const q = e.rot % 180; return [q ? h : w, q ? w : h] };
   const put = () => { const c = e.crop || WHOLE; Object.assign(box.style, { left: c.x * 100 + '%', top: c.y * 100 + '%', width: c.w * 100 + '%', height: c.h * 100 + '%' }); const [W, H] = frame(); size.textContent = Math.round(c.w * W) + ' × ' + Math.round(c.h * H) };
   const draw = () => {
-    const c = drawn(small, sw, sh, e, 1600, mode === 'crop'); c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Preview'); hold.replaceChildren(c, ...(mode === 'crop' ? [box] : []));
+    recut(); hold.classList.toggle('see', base !== small); const c = drawn(base, sw, sh, e, 1600, mode === 'crop'); c.setAttribute('role', 'img'); c.setAttribute('aria-label', 'Preview'); hold.replaceChildren(c, ...(mode === 'crop' ? [box] : []));
     const k = Math.min((area.clientWidth - 40) / c.width, (area.clientHeight - 40) / c.height); hold.style.width = c.width * k + 'px'; hold.style.height = c.height * k + 'px'; put();
   };
   /* The crop, as left, top, right and bottom, in parts of the frame. */
@@ -1304,10 +1356,17 @@ async function openEditor(ref, p) {
   const slider = (k, name, low, high) => { const l = el('label', 'edRow'), i = el('input'), n = el('span'); i.type = 'range'; i.min = low; i.max = high; i.step = k === 'tilt' ? .5 : 1; i.value = e[k]; const tell = () => { n.textContent = k === 'tilt' ? i.value + '°' : i.value - PLAIN[k] }; tell(); i.setAttribute('aria-label', name);
     i.oninput = () => { if (!held) { keep(); held = true } e[k] = +i.value; tell(); draw() }; i.onchange = () => { held = false }; i.ondblclick = () => { keep(); i.value = e[k] = PLAIN[k]; tell(); draw() }; l.append(el('span', '', name), i, n); return l };
   const row = (...b) => { const x = el('div', 'edBtns'); x.append(...b); return x }, pick = (name, on, fn) => { const b = btn(name, fn); b.setAttribute('aria-pressed', on); return b }, size = el('span', 'edSize');
+  const backPart = () => {
+    const all = { off: 'keep', white: 'remove white', black: 'remove black', both: 'remove white or black' }[S.settings.bg || 'off'], l = el('label', 'edRow'), i = el('input'), n = el('span'), inside = el('label', 'check'), tick = el('input');
+    i.type = 'range'; i.min = 1; i.max = 100; i.value = e.bgTol || S.settings.bgTol || 40; n.textContent = i.value; i.setAttribute('aria-label', 'Strength'); l.append(el('span', '', 'Strength'), i, n);
+    i.oninput = () => { if (!held) { keep(); held = true } e.bgTol = +i.value; n.textContent = i.value; clearTimeout(backPart.t); backPart.t = setTimeout(draw, 60) }; i.onchange = () => { held = false };
+    tick.type = 'checkbox'; tick.checked = e.bgAll; tick.onchange = () => { keep(); e.bgAll = tick.checked; draw() }; inside.append(tick, 'Also inside the picture, such as gaps and letters');
+    return [el('h3', '', 'Background'), row(...[['', 'As in Settings (' + all + ')'], ['keep', 'Keep it'], ['white', 'Remove white'], ['black', 'Remove black']].map(([v, name]) => pick(name, e.bg === v, () => { keep(); e.bg = v; panel(); draw() }))), l, inside, el('p', '', 'More strength also takes shadows and off-white or dark gray. If part of the subject goes too, use less.')];
+  };
   const panel = () => {
-    const tabs = row(pick('Crop and turn', mode === 'crop', () => { mode = 'crop'; panel(); draw() }), pick('Colors', mode === 'look', () => { mode = 'look'; panel(); draw() })); tabs.classList.add('edTabs');
+    const tabs = row(pick('Crop and turn', mode === 'crop', () => { mode = 'crop'; panel(); draw() }), pick('Colors', mode === 'look', () => { mode = 'look'; panel(); draw() }), ...(still ? [pick('Background', mode === 'back', () => { mode = 'back'; panel(); draw() })] : [])); tabs.classList.add('edTabs');
     side.replaceChildren(tabs, ...(mode === 'crop' ? [el('h3', '', 'Shape'), row(...SHAPES.map(([n, v]) => pick(n, Math.abs(shape - v) < .001, () => { keep(); shape = v; fitShape(); panel(); draw() }))), size, el('h3', '', 'Turn'), row(btn('↺ Left', () => turn(-90)), btn('↻ Right', () => turn(90)), btn('⇆ Mirror', () => flip('fx')), btn('⇅ Upside down', () => flip('fy'))), slider('tilt', 'Straighten', -45, 45)]
-      : [el('h3', '', 'Look'), row(...LOOKS.map(([n, v]) => pick(n, SLIDERS.every(([k]) => e[k] === (v[k] ?? PLAIN[k])), () => { keep(); SLIDERS.forEach(([k]) => { e[k] = v[k] ?? PLAIN[k] }); panel(); draw() }))), el('h3', '', 'Adjust'), ...SLIDERS.map(a => slider(...a))]));
+      : mode === 'back' ? backPart() : [el('h3', '', 'Look'), row(...LOOKS.map(([n, v]) => pick(n, SLIDERS.every(([k]) => e[k] === (v[k] ?? PLAIN[k])), () => { keep(); SLIDERS.forEach(([k]) => { e[k] = v[k] ?? PLAIN[k] }); panel(); draw() }))), el('h3', '', 'Adjust'), ...SLIDERS.map(a => slider(...a))]));
   };
   const undo = btn('Undo', () => { if (past.length) { e = JSON.parse(past.pop()); undo.disabled = !past.length; panel(); draw() } }); undo.disabled = true;
   const reset = btn('Start over', () => { keep(); e = { ...PLAIN }; shape = 0; panel(); draw() }), plain = () => JSON.stringify({ ...e, crop: undefined }) === JSON.stringify(PLAIN) && !e.crop;
@@ -1323,7 +1382,7 @@ async function openEditor(ref, p) {
   const copy = btn(t.img ? 'Save as a new picture' : 'Save this frame as a picture', async () => {
     copy.disabled = true;
     try {
-      const png = !/\.jpe?g$/i.test(t.p?.name || '') && t.v?.kind === 'photo' && /\.png(\?|$)/i.test(t.v.url || ''), blob = await new Promise(r => drawn(src, w, h, e).toBlob(r, png ? 'image/png' : 'image/jpeg', .94)); if (!blob) throw Error('That picture is too large to save.');
+      const how = cutFor(t, e), cut = how && cutOut(src, w, h, how, 6000), png = !!cut || !/\.jpe?g$/i.test(t.p?.name || '') && t.v?.kind === 'photo' && /\.png(\?|$)/i.test(t.v.url || ''), blob = await new Promise(r => drawn(cut || src, w, h, e).toBlob(r, png ? 'image/png' : 'image/jpeg', .94)); if (!blob) throw Error('That picture is too large to save.');
       const pl = playlist(), r = await sendFile(new File([blob], (t.title.replace(/\.\w{3,4}$/, '').slice(0, 70) || 'Picture') + (t.img ? ' (edited)' : ' (frame)') + (png ? '.png' : '.jpg')), pl ? pl.id : '', () => { }); d.close(); await filesAdded(r); if (view === 'work' && r.ids.length) play(r.ids.map(id => 'v:' + id));
     } catch (x) { toast(x.message) } copy.disabled = false;
   });
@@ -1591,7 +1650,8 @@ function openSettings() {
   q.value = S.settings.quality; q.onchange = () => act('settings', { quality: +q.value });
   const fits = el('input'); fits.type = 'number'; fits.min = 1; fits.max = 999; fits.className = 'number'; fits.value = S.settings.fits || 6; fits.setAttribute('aria-label', 'Number of Autofit arrangements');
   fits.onchange = () => { const n = Math.min(999, Math.max(1, Math.round(+fits.value) || 6)); fits.value = n; act('settings', { fits: n }) };
-  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish', cardColors: 'Let the graphics card change video colors' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
+  const strength = el('input'); strength.type = 'range'; strength.min = 1; strength.max = 100; strength.className = 'strength'; strength.value = S.settings.bgTol || 40; strength.setAttribute('aria-label', 'How much of the background to remove'); strength.onchange = () => act('settings', { bgTol: +strength.value });
+  const choice = (key, options, now, as = String) => { const s = el('select'); s.setAttribute('aria-label', { showAll: 'Show every item at once', corners: 'Corners of videos', drag: 'Shown while dragging', dblclick: 'Double-click to fill the workspace', loop: 'Repeat videos when they finish', cardColors: 'Let the graphics card change video colors', bg: 'Remove plain backgrounds from photos' }[key]); options.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o) }); s.value = now; s.onchange = () => act('settings', { [key]: as(s.value) }); return s };
   const who = el('select'); who.setAttribute('aria-label', 'Player for videos from websites'); [['site', 'The site’s player'], ['app', 'The app’s player']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; who.append(o) });
   who.value = S.settings.player || 'site'; who.onchange = async () => { await act('settings', { player: who.value }); if (who.value === 'app' && !S.tools.ready) getTools() };
   const inputs = ['Current password', 'New password'].map(t => { const l = el('label', '', t), i = el('input', 'secret'); i.type = 'text'; i.autocomplete = 'off'; i.spellcheck = false; l.append(i); return [l, i] });
@@ -1608,6 +1668,8 @@ function openSettings() {
     el('h3', '', 'Library'), line('Show every item at once, without “Show more”', choice('showAll', [['off', 'Off'], ['on', 'On']], S.settings.showAll ? 'on' : 'off', v => v === 'on')), el('p', '', 'With thousands of items, scrolling and opening sections may get slower.'),
     el('h3', '', 'Workspace'), line('Corners of videos', choice('corners', [[0, 'Square'], [8, 'Slightly rounded'], [18, 'Rounded']], S.settings.corners || 0, Number)),
     line('Repeat videos when they finish', choice('loop', [['on', 'On'], ['off', 'Off']], S.settings.loop ? 'on' : 'off', v => v === 'on')),
+    line('Remove plain backgrounds from photos', choice('bg', [['off', 'Off'], ['white', 'White'], ['black', 'Black'], ['both', 'White and black']], S.settings.bg || 'off')),
+    line('How much to remove', strength), el('p', '', 'For photos in the workspace whose edges are mostly white or black. The files stay as they are. Crop and edit has the same for a single photo.'),
     line('Let the graphics card change video colors', choice('cardColors', [['on', 'On'], ['off', 'Off']], S.settings.cardColors ? 'on' : 'off', v => v === 'on')),
     el('p', '', 'Off keeps colors true: no HDR or video enhancement from the card. A change here takes effect once all of the app’s windows are closed and it is opened again.'),
     line('Number of Autofit arrangements', fits),

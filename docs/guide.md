@@ -22,6 +22,8 @@ In a workspace window, the **Shelf** button shows it as a strip beside the video
 
 Choose **⋯ > Crop and edit** on a player, **More > Crop and edit** on a picture's card, or **Crop and edit** while viewing a photo. You can crop freely or to a shape, turn, mirror and straighten, and change brightness, contrast, color, warmth, sharpness and blur. Double-click a slider to put it back.
 
+**Background** takes away a plain white or black background, so only the subject shows on the workspace. To do this for every photo that has one, use **Settings > Remove plain backgrounds from photos**. It starts from the edges, so white or black inside the subject stays, unless you choose **Also inside the picture**. Moving GIFs and videos can't have this.
+
 **Save** keeps the changes with the item and leaves the file as it is, so **Start over** always brings back the original. **Save as a new picture** makes a separate file. Videos that play in a website's own player can't be cropped; switch to the app's player first.
 
 ## Profiles

@@ -198,3 +198,5 @@ input.number{width:96px}
 #viewActs [aria-pressed=true]{outline:2px solid var(--go);outline-offset:-2px}
 .cutting{position:absolute;outline:2px solid #fff;box-shadow:0 0 0 9999px #000a;pointer-events:none;z-index:3}#stage.cropping,#stage.cropping .panel{cursor:crosshair}#stage.cropping .bar,#stage.cropping .ctl{opacity:0!important}
 .bar .turn{touch-action:none}.panel.turning{outline:2px dashed #fff8}.panel.turning .ctl{opacity:0!important}
+input.strength{width:180px;padding:0;accent-color:var(--go)}
+.edHold.see,#viewer.cut #viewImg{background:repeating-conic-gradient(#b9c0be 0 25%,#dfe4e2 0 50%) 0 0/22px 22px}#editDlg .check{display:flex;gap:9px;align-items:center;font-weight:400;font-size:14.5px}#editDlg .check input{width:auto;margin:0}

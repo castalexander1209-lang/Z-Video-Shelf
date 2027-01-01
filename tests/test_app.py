@@ -245,6 +245,7 @@ class Edits(unittest.TestCase):
         self.assertIsNone(z.clean_edit({"light": 100, "warm": 0, "rot": 0, "fx": 1, "crop": {"x": 0, "y": 0, "w": 1, "h": 1}}))
         self.assertEqual(z.clean_edit({"light": 120, "blur": 900, "rot": 90, "fy": -1, "sharp": "x", "crop": {"x": .5, "y": .2, "w": .9, "h": .4}}),
                          {"light": 120, "rot": 90, "fy": -1, "crop": {"x": .5, "y": .2, "w": .5, "h": .4}})
+        self.assertEqual(z.clean_edit({"bg": "white", "bgTol": 0, "bgAll": True}), {"bg": "white", "bgAll": True})
         with self.assertRaises(z.Problem):
             z.do_edit({"ref": "p:" + "f" * 32, "edit": {}})
 

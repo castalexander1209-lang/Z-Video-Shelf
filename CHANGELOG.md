@@ -1,5 +1,9 @@
 # What changed
 
+## 1.16.0
+
+- **Settings > Remove plain backgrounds from photos** takes away white or black backgrounds in the workspace, so only the subject shows. **Crop and edit > Background** does it for a single photo, and **Save as a new picture** then keeps it see-through
+
 ## 1.15.0
 
 - The Shelf: a place in every profile for things to set aside. The **Shelf** button shows it beside the videos in a workspace, where things can be dragged on and off it. It can also show any other section, source, playlist or tag to drag from

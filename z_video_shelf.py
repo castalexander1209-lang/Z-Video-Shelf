@@ -1774,6 +1774,12 @@ def clean_edit(e):
     for k in ("fx", "fy"):
         if e.get(k) == -1:
             out[k] = -1
+    if e.get("bg") in ("keep", "white", "black"):
+        out["bg"] = e["bg"]
+    if isinstance(e.get("bgTol"), (int, float)) and 1 <= e["bgTol"] <= 100:
+        out["bgTol"] = e["bgTol"]
+    if e.get("bgAll") is True:
+        out["bgAll"] = True
     c = e.get("crop")
     if isinstance(c, dict) and all(isinstance(c.get(k), (int, float)) for k in "xywh"):
         x, y = min(max(c["x"], 0), .98), min(max(c["y"], 0), .98)
@@ -1864,6 +1870,10 @@ def do_settings(body):
             db["settings"]["fits"] = int(body["fits"])
         if isinstance(body.get("loop"), bool):
             db["settings"]["loop"] = body["loop"]
+        if body.get("bg") in ("off", "white", "black", "both"):
+            db["settings"]["bg"] = body["bg"]
+        if body.get("bgTol") in range(1, 101):
+            db["settings"]["bgTol"] = int(body["bgTol"])
         if isinstance(body.get("cardColors"), bool):
             db["settings"]["cardColors"] = body["cardColors"]
         if isinstance(body.get("dblclick"), bool):
