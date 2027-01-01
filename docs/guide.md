@@ -2,7 +2,7 @@
 
 ## Adding things
 
-**From a web page:** drag a picture from your browser onto the app, which keeps its own copy. Dragging a link adds the link.
+**From a web page:** drag a picture from your browser onto the app, which keeps its own copy. Dragging a link adds the link. Dropped on the workspace, they open there too. A picture on a video site is often a link to the video: choose **Use its link instead** to get the video.
 
 **From your computer:** click **+ Add new**, then **Choose videos, audio or photos**. These files stay where they are, and the app never deletes them. You can also drop files anywhere on the app. It then saves its own copy in the downloads folder, because the browser doesn't tell it where the original is.
 

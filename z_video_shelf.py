@@ -1515,16 +1515,18 @@ def do_remove_folder(body):
 
 def do_add(body):
     links = parse_links(str(body.get("text", "")))
-    added, dupes = [], 0
+    added, dupes, ids = [], 0, []
     with lock:
-        seen = {same_key(v["url"]) for v in mine("items") if not v["clipOf"]}
+        seen = {same_key(v["url"]): v["id"] for v in mine("items") if not v["clipOf"]}
         for url, note in links:
             key = same_key(url)
             if key in seen:
                 dupes += 1
+                ids.append(seen[key])
                 continue
-            seen.add(key)
-            added.append(dict(ITEM, id=uuid.uuid4().hex, url=url, site=host_of(url), note=note, tags=[],
+            seen[key] = uuid.uuid4().hex
+            ids.append(seen[key])
+            added.append(dict(ITEM, id=seen[key], url=url, site=host_of(url), note=note, tags=[],
                               kind=guess_kind(url), status="pending", added=int(time.time())))
         if added:
             db["items"][:0] = added
@@ -1533,7 +1535,7 @@ def do_add(body):
             save()
     for v in added:
         pool.submit(fetch_preview, v["id"])
-    return {"added": len(added), "duplicates": dupes}
+    return {"added": len(added), "duplicates": dupes, "ids": ids[:50]}
 
 
 def do_add_image(body):

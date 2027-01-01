@@ -399,7 +399,10 @@ function makeDraggable(c, t, pl) {
 const CARDS = 'application/x-z-video-shelf';
 const dropping = on => $('stage').classList.toggle('dropping', on);
 function dropCards(e) {
-  let refs; try { refs = JSON.parse(e.dataTransfer.getData(CARDS)) } catch { return }
+  try { openAt(JSON.parse(e.dataTransfer.getData(CARDS)), e) } catch { }
+}
+/* Opens things in the workspace, around where the mouse let go of them. */
+function openAt(refs, e) {
   refs = refs.filter(r => typeof r === 'string' && thing(r)).slice(0, 12); const s = $('stage').getBoundingClientRect(), w = refs.length > 1 ? .28 : .36, h = w * s.width * 9 / 16 / s.height;
   refs.forEach((ref, i) => addPanel(ref, panels.length || refs.length === 1 ? { rect: { x: (e.clientX - s.left) / s.width - w / 2 + i * .03, y: (e.clientY - s.top) / s.height - h / 2 + i * .04, w, h } } : {}));
   drawTop(); drawSide();
@@ -1287,14 +1290,14 @@ function sendFile(f, to, progress) {
   });
 }
 const KNOWN = /\.(mp4|m4v|webm|mov|ogv|mkv|mp3|m4a|aac|ogg|oga|opus|wav|flac|jpe?g|png|gif|webp|avif|bmp)$/i;
-async function dropFiles(files) {
+async function dropFiles(files, spot) {
   const pl = playlist(), to = pl ? pl.id : '', inWork = view === 'work', sum = { added: 0, duplicates: 0, skipped: [], ids: [] };
   for (const [n, f] of [...files].entries()) {
     if (!KNOWN.test(f.name)) { sum.skipped.push(f.name); continue }
     const say = k => toast(`Copying ${f.name}${files.length > 1 ? ` (${n + 1} of ${files.length})` : ''}: ${Math.round(k * 100)}%`); let last = 0; say(0);
     try { const r = await sendFile(f, to, k => { if (Date.now() - last > 400) { last = Date.now(); say(k) } }); sum.added += r.added; sum.ids.push(...r.ids) } catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 2500)) }
   }
-  await filesAdded(sum); if (inWork && sum.ids.length) play(sum.ids.map(id => 'v:' + id));
+  await filesAdded(sum); if (inWork && view === 'work' && sum.ids.length) openAt(sum.ids.map(id => 'v:' + id), spot);
 }
 /* Pictures, and links, can also be dragged in from a web page in any browser. */
 let fromHere = false; addEventListener('dragstart', () => { fromHere = true }, true); addEventListener('dragend', () => { fromHere = false }, true);
@@ -1307,20 +1310,25 @@ function fromPage(data) {
   if (!src && (/^data:image\//i.test(uri) || /\.(jpe?g|png|gif|webp|avif)(\?|$)/i.test(uri))) src = uri;
   return src.startsWith(location.origin) ? null : { src, title: img?.getAttribute('alt') || '', link: /^http/i.test(uri) ? uri : '' };
 }
-async function dropFromPage({ src, title, link }, files) {
+async function dropFromPage({ src, title, link }, files, spot) {
   const pl = playlist(), to = pl ? pl.id : '', inWork = view === 'work';
   try {
-    if (!src) { const r = await api('add', { text: link, playlist: to }); await refresh(); tell('changed'); return toast(r.added ? 'Added the link' : r.duplicates ? 'Already in your library' : 'That can’t be added.') }
-    toast('Getting the picture…'); const r = await filesAdded(await api('add-image', { src, title, playlist: to })); if (inWork && r.ids.length) play(r.ids.map(id => 'v:' + id));
-  } catch (e) { files.length ? dropFiles(files) : toast(e.message) } // some browsers also hand over the picture itself
+    const open = r => { if (inWork && view === 'work' && r.ids.length) openAt(r.ids.map(id => 'v:' + id), spot) };
+    const byLink = async () => { const r = await api('add', { text: link, playlist: to }); await refresh(); tell('changed'); open(r); toast(r.added ? 'Added the link' : r.duplicates ? 'Already in your library' : 'That can’t be added.') };
+    if (!src) return await byLink();
+    toast('Getting the picture…'); const r = await filesAdded(await api('add-image', { src, title, playlist: to })); open(r);
+    // A video's picture on a website is usually a link to that video.
+    if (link && link.split('#')[0] !== src.split('#')[0] && r.ids.length) toast(r.added ? 'Added the picture' : 'That picture is already in your library', 'Use its link instead', async () => {
+      try { if (r.added) { everyPanel().filter(p => p.ref === 'v:' + r.ids[0]).forEach(closePanel); await api('delete', { id: r.ids[0], file: true }) } await byLink() } catch (e) { toast(e.message) } });
+  } catch (e) { files.length ? dropFiles(files, spot) : toast(e.message) } // some browsers also hand over the picture itself
 }
 let hintTimer;
 addEventListener('dragover', e => { if (!droppable(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = e.dataTransfer.effectAllowed === 'link' ? 'link' : 'copy'; $('dropHint').hidden = false; dropping(true); clearTimeout(hintTimer); hintTimer = setTimeout(() => { $('dropHint').hidden = true; dropping(false) }, 250) });
 addEventListener('drop', e => {
   if (!droppable(e)) return; e.preventDefault(); if ($('addDlg').open) $('addDlg').close();
   const files = [...e.dataTransfer.files], page = e.dataTransfer.types.includes('text/uri-list') || e.dataTransfer.types.includes('text/html') ? fromPage(e.dataTransfer) : {};
-  if (page === null) return; if (page.src || page.link) return dropFromPage(page, files.filter(f => KNOWN.test(f.name)));
-  const text = files.find(f => /\.txt$/i.test(f.name)); if (text && files.length === 1) { $('addBtn').click(); readLinks(text) } else if (files.length) dropFiles(files);
+  const spot = { clientX: e.clientX, clientY: e.clientY }; if (page === null) return; if (page.src || page.link) return dropFromPage(page, files.filter(f => KNOWN.test(f.name)), spot);
+  const text = files.find(f => /\.txt$/i.test(f.name)); if (text && files.length === 1) { $('addBtn').click(); readLinks(text) } else if (files.length) dropFiles(files, spot);
 });
 
 /* Items with a file but no picture get one here: a frame from the video, or a small copy of the photo. */

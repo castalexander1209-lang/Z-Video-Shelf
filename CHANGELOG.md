@@ -1,5 +1,9 @@
 # What changed
 
+## 1.14.1
+
+- Links dragged from a web page onto the workspace open there, like pictures do, and everything lands where it is dropped. When a dragged picture links to something, **Use its link instead** gets that
+
 ## 1.14.0
 
 - Crop, turn, mirror, straighten and adjust pictures and videos: **⋯ > Crop and edit**. It is kept with the item and the file itself stays as it is. A changed picture can also be saved as a new one
