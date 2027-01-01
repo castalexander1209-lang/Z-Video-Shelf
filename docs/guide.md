@@ -12,6 +12,12 @@ If a card has no picture or title, choose **Try again**, or fill it in with **Ed
 
 **X posts** show text at first; pictures appear once the download tools are installed. X keeps some posts from other apps, such as private and age-restricted ones. Those can't be previewed or played here, but **Open the website** opens them. The same goes for some Reddit posts.
 
+## The Shelf
+
+Every profile has a Shelf, for things you want at hand. Put something on it by dragging its card onto **Shelf** in the side menu, or with **More > Put on the Shelf**.
+
+In a workspace window, the **Shelf** button shows it as a strip beside the videos. Drag things from there onto the workspace, or click one to open it. You can drag onto it from any other window of the app, from a web page or a folder, or drag a player there to put it away. The list at the top of the strip switches it to another part of your library. Drag its edge to change the width.
+
 ## Editing pictures and videos
 
 Choose **⋯ > Crop and edit** on a player, **More > Crop and edit** on a picture's card, or **Crop and edit** while viewing a photo. You can crop freely or to a shape, turn, mirror and straighten, and change brightness, contrast, color, warmth, sharpness and blur. Double-click a slider to put it back.
@@ -46,6 +52,8 @@ Players show only their picture. Point at one to see its title and controls.
 | Play or pause one | Click the picture |
 | Move it | Drag the picture |
 | Resize it | Drag any edge or corner. It keeps its proportions |
+| Turn it | Click **⟳** on the player for a quarter turn, or drag **⟳** to any angle. Hold Shift while dragging for steps of 15°. **R** turns the selected player |
+| Crop it | Hold **Shift** and drag over the part to keep, or drag an edge with Shift to trim it. Shift-click opens the editor |
 | Fill the workspace | Double-click it. This can be turned off in Settings |
 | Play or pause by keyboard | Space. It works on the video under the mouse, or on all of them when the mouse isn't on one |
 | Move by keyboard | Select the player. Arrow keys move, and Shift with the arrow keys resizes |

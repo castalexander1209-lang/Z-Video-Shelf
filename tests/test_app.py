@@ -199,7 +199,10 @@ class Profiles(unittest.TestCase):
         z.do_profile({"do": "rename", "id": "", "name": "First"})
         with self.assertRaises(z.Problem):
             z.do_profile({"do": "new", "name": "first"})
+        z.do_playlist({"id": "shelf", "add": ["v:" + "a" * 32], "name": "Other"})
+        self.assertEqual(z.do_state({})["shelf"], {"id": "shelf", "name": "Shelf", "refs": ["v:" + "a" * 32]})
         z.do_profile({"do": "new", "name": "Second"})
+        self.assertEqual(z.do_state({})["shelf"]["refs"], [])
         state = z.do_state({})
         second = state["profile"]
         self.assertEqual((state["items"], state["playlists"], state["folders"]), ([], [], []))

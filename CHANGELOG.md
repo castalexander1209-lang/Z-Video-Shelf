@@ -1,5 +1,12 @@
 # What changed
 
+## 1.15.0
+
+- The Shelf: a place in every profile for things to set aside. The **Shelf** button shows it beside the videos in a workspace, where things can be dragged on and off it. It can also show any other section, source, playlist or tag to drag from
+- A player dragged onto the Shelf is put away there
+- Players can be turned: click **⟳** on one for a quarter turn, or drag it for any angle. **R** does the same for the selected one. It is saved with the workspace
+- Hold **Shift** and drag over a picture or video to crop it to that part, or drag an edge with Shift to trim it. Shift-click opens the editor
+
 ## 1.14.1
 
 - Links dragged from a web page onto the workspace open there, like pictures do, and everything lands where it is dropped. When a dragged picture links to something, **Use its link instead** gets that

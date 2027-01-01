@@ -196,7 +196,15 @@ def import_old(folder):
     return count
 
 
+def shelf():
+    """Things set aside in the profile in use. It works like a playlist that is always there."""
+    now = next(p for p in db["profiles"] if p["id"] == db["profile"])
+    return now.setdefault("shelf", {"id": "shelf", "name": "Shelf", "refs": []})
+
+
 def find(vid, where="items"):
+    if where == "playlists" and vid == "shelf":
+        return shelf()
     hit = next((v for v in db[where] if v["id"] == vid), None)
     if not hit:
         raise Problem("That is no longer in your library.")
@@ -1683,7 +1691,7 @@ def do_playlist(body):
         else:
             p = {"id": uuid.uuid4().hex, "name": named(body), "refs": []}
             db["playlists"].append(p)
-        if "name" in body:
+        if "name" in body and p["id"] != "shelf":
             p["name"] = named(body)
         if "refs" in body:
             p["refs"] = list(dict.fromkeys(refs_arg(body)))
@@ -1712,6 +1720,8 @@ def do_layout(body):
             if isinstance(sound, dict):
                 panels[-1]["sound"] = {"volume": min(max(float(sound.get("volume", 1)), 0), 1), "muted": bool(sound.get("muted"))}
             panels[-1]["loop"] = "off" if p.get("loop") == "off" else bool(p.get("loop"))  # False = whatever the setting says
+            angle = float(p.get("angle") or 0)
+            panels[-1]["angle"] = angle % 360 if abs(angle) < 1e6 else 0
             panels[-1]["rate"] = min(max(float(p.get("rate") or 1), 0.25), 4)
     # One entry for each window the layout covers: where it was on the desktop.
     # cx and cy are its middle in real pixels, which tells which monitor it was on.
@@ -1921,7 +1931,7 @@ def do_state(body):
         items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]), image=is_image(v))
                  for v in mine("items")]
         # Copied as text while locked, so nothing changes halfway through sending it.
-        return json.loads(json.dumps({"items": items, "playlists": mine("playlists"), "layouts": mine("layouts"), "folders": db["folders"],
+        return json.loads(json.dumps({"items": items, "playlists": mine("playlists"), "shelf": shelf(), "layouts": mine("layouts"), "folders": db["folders"],
                 "photoEdits": db.get("photoEdits", {}), "profile": db["profile"], "profiles": [{"id": p["id"], "name": p["name"]} for p in db["profiles"]],
                 "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
                 "version": current_version(), "phone": dict(phone, on=bool(db["settings"].get("phone")), host=(db["settings"].get("phone") or {}).get("host", ""),

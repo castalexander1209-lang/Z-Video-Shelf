@@ -23,7 +23,7 @@ async function refresh() {
   clearTimeout(timer);
   const was = S?.profile; S = await api('state'); if (was !== undefined && was !== S.profile) leaveProfile(was); if (!$('setDlg').open) paint(S.settings.theme); document.documentElement.style.setProperty('--round', (S.settings.corners || 0) + 'px');
   const jobs = Object.values(S.jobs);
-  const sig = JSON.stringify([S.photoEdits, S.profile, S.profiles, S.settings.showAll, S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
+  const sig = JSON.stringify([S.shelf, S.photoEdits, S.profile, S.profiles, S.settings.showAll, S.items, S.playlists, S.layouts, S.folders, S.tools.ready, Object.entries(S.jobs).map(([k, j]) => [k, j.state])]);
   if (sig !== lastSig && !dragging) { lastSig = sig; draw() }
   document.querySelectorAll('[data-job]').forEach(e => { const j = S.jobs[e.dataset.job]; if (j && j.state === 'running') e.textContent = working(e.dataset.job, j) });
   if ($('setDlg').open) { drawTools(); drawPhone() } makePictures();
@@ -155,7 +155,7 @@ async function joinWindows(as) {
 }
 const panelPaused = p => { const m = p.screen.querySelector('video'); return m ? m.paused && (!m.autoplay || !!m.dataset.began) : p.on === false };
 /* What a player needs to carry on in another window. */
-const packed = p => ({ ref: p.ref, queue: p.queue, i: p.i, time: position(p) || 0, paused: panelPaused(p), sound: p.sound, loop: p.loop, rate: p.rate, force: p.force, rect: { x: p.x, y: p.y, w: p.w, h: p.h } });
+const packed = p => ({ ref: p.ref, queue: p.queue, i: p.i, time: position(p) || 0, paused: panelPaused(p), sound: p.sound, loop: p.loop, rate: p.rate, angle: p.angle, force: p.force, rect: { x: p.x, y: p.y, w: p.w, h: p.h } });
 const alone = p => { const { rect, ...x } = packed(p); return x };
 async function newWindow(list, more) { try { await api('window', { panels: list, ...more }); return true } catch (e) { toast(e.message) } }
 async function popOut() { const all = [...panels]; if (await newWindow(all.map(packed))) all.forEach(closePanel) }
@@ -256,7 +256,7 @@ const oneKind = () => ['vid', 'gif', 'audio', 'photos'].includes(view);
 const tabKey = () => view.startsWith('src') ? 'src' : view;
 const offHere = () => oneKind() ? [] : view === 'all' ? look.off : look.offs?.[tabKey()] || [];
 const setOff = off => setLook(view === 'all' ? { off } : { offs: { ...look.offs, [tabKey()]: off } });
-const playlist = () => view.startsWith('pl:') && S.playlists.find(p => p.id === view.slice(3));
+const playlist = () => view === 'shelf' ? S.shelf : view.startsWith('pl:') && S.playlists.find(p => p.id === view.slice(3));
 
 function current(everyKind) {
   look ??= { ...defaults, ...S.settings.view };
@@ -289,7 +289,7 @@ function go(v) {
 async function rescan() { try { photos = (await api('scan')).photos; draw() } catch (e) { toast(e.message) } }
 
 /* ---------- drawing ---------- */
-function draw() { drawSide(); drawTop(); if (view !== 'work') drawGrid() }
+function draw() { drawSide(); drawTop(); if (view !== 'work') drawGrid(); else drawShelf() }
 function drawSide() {
   const side = $('side'), at = side.scrollTop;
   // A drop is lost if the button under the mouse is replaced, so while dragging only the marking changes.
@@ -303,14 +303,14 @@ function drawSide() {
   work.ondragover = e => { if (dragging) { e.preventDefault(); work.classList.add('drop'); if (view !== 'work') hold ??= setTimeout(() => go('work'), 600) } };
   work.ondragleave = e => { if (work.contains(e.relatedTarget)) return; clearTimeout(hold); hold = null; work.classList.remove('drop') };
   work.ondrop = e => { e.preventDefault(); clearTimeout(hold); play(dragging) };
-  const out = [brand, who, work, ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
-  out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
-  S.playlists.forEach(p => {
-    const b = nav('pl:' + p.id, p.name, p.refs.length);
+  const onto = (b, p) => {
     b.ondragover = e => { if (dragging) { e.preventDefault(); b.classList.add('drop') } };
     b.ondragleave = () => b.classList.remove('drop');
-    b.ondrop = e => { e.preventDefault(); const r = dragging; dragging = null; addTo(p, r) };
-    out.push(b) });
+    b.ondrop = e => { e.preventDefault(); const r = dragging; dragging = null; addTo(p, r) }; return b };
+  const out = [brand, who, work, onto(nav('shelf', 'Shelf', S.shelf.refs.length), S.shelf), ...VIEWS.map(([id, name, f]) => nav(id, name, id === 'src' ? null : S.items.filter(f).length + folderPhotos(id).length))];
+  out.push(head('Playlists', () => newPlaylist([]), 'New playlist'));
+  S.playlists.forEach(p => {
+    out.push(onto(nav('pl:' + p.id, p.name, p.refs.length), p)) });
   if (!S.playlists.length) out.push(el('p', 'hint', 'None yet'));
   const tags = allTags();
   if (tags.length) out.push(head('Tags'), ...tags.map(t => nav('tag:' + t.name, t.name, t.n)));
@@ -343,11 +343,12 @@ function drawTop() {
     const win = btn('Windows', () => menu(win, [['Extend this workspace to another window', extend], ['Start a separate workspace', () => newWindow([])], team().length > 1 && ['All windows full screen', () => fullAll()], panels.length && ['Move everything to a new window', popOut]]));
     if (panels.length || team().length > 1) { const b = btn('Play all', playAll, 'btn go'); b.id = 'playAll'; acts.push(b, muteButton(), shiftSlider()) }
     if (panels.length) { const b = btn('Autofit', autofit); b.title = 'Fit everything in this window. Click again for the next arrangement, or with Shift for the one before.'; acts.push(b) }
-    acts.push(...[sav, win, lay].filter(Boolean));
+    const sh = btn('Shelf', () => showShelf($('shelf').hidden)); sh.setAttribute('aria-pressed', !$('shelf').hidden);
+    acts.push(...[sh, sav, win, lay].filter(Boolean));
     acts.push(btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', bareScreen));
   }
   if (pl) {
-    const m = btn('More', () => menu(m, [
+    const m = btn('More', () => menu(m, pl === S.shelf ? [['Take everything off the Shelf', () => act('playlist', { id: 'shelf', refs: [] })]] : [
       ['Rename…', async () => { const n = await ask('Rename playlist', '', pl.name, [['Save']]); if (n) act('playlist', { id: pl.id, name: n }) }],
       ['Delete playlist…', async () => { if (await ask('Delete “' + pl.name + '”?', 'Everything in it stays in your library.', null, [['Delete', true]])) { view = 'all'; act('delete-playlist', { id: pl.id }) } }]]));
     if (pl.refs.length) acts.push(btn('Play in order', () => play(pl.refs, true)), btn('Open together', () => play(pl.refs)));
@@ -377,6 +378,7 @@ function drawGrid() {
   const e = $('empty'); e.hidden = !!list.length; e.replaceChildren();
   if (!list.length) {
     const [a, b] = !$('search').value && offHere().length && current(true).length ? ['Nothing to show', 'Turn on more types above to see the rest.'] : all.length ? ['Everything here is hidden', 'None of these items has a picture. Turn off “Hide items without a picture” to see them.'] : $('search').value ? ['No matches', 'Try a different search.'] : view === 'photos' ? ['No photos yet', S.folders.length ? 'There are no pictures in the folders you picked.' : 'Choose a folder of photos. They stay where they are.']
+      : pl === S.shelf ? ['The Shelf is empty', 'Drag cards onto “Shelf” on the left to set them aside. Workspace windows can show the Shelf beside the videos.']
       : pl ? ['This playlist is empty', 'Drag cards onto its name on the left, or use “Add to playlist” in a card’s More menu.']
       : S.items.length ? ['Nothing here yet', 'Items appear here as you mark, tag or download them.'] : ['Your shelf is empty', 'Choose “Add new” to paste links or pick files, or drop files here.'];
     e.append(el('strong', '', a), b);
@@ -393,7 +395,7 @@ function makeDraggable(c, t, pl) {
   if (!pl) return;
   c.ondragover = e => { if (dragging && !dragging.includes(t.ref)) { e.preventDefault(); c.classList.add('before') } };
   c.ondragleave = () => c.classList.remove('before');
-  c.ondrop = e => { e.preventDefault(); const r = dragging; dragging = null; const rest = pl.refs.filter(x => !r.includes(x)); rest.splice(rest.indexOf(t.ref), 0, ...r); act('playlist', { id: pl.id, refs: rest }) };
+  c.ondrop = e => { if (!dragging) return; e.preventDefault(); e.stopPropagation(); const r = dragging; dragging = null; const rest = pl.refs.filter(x => !r.includes(x)); rest.splice(rest.indexOf(t.ref), 0, ...r); act('playlist', { id: pl.id, refs: rest }) };
 }
 /* Cards can be dropped on a workspace in any window. Players must not catch the mouse meanwhile. */
 const CARDS = 'application/x-z-video-shelf';
@@ -403,6 +405,7 @@ function dropCards(e) {
 }
 /* Opens things in the workspace, around where the mouse let go of them. */
 function openAt(refs, e) {
+  if (e.shelf || e.target?.closest?.('#shelf')) return toShelf(refs);
   refs = refs.filter(r => typeof r === 'string' && thing(r)).slice(0, 12); const s = $('stage').getBoundingClientRect(), w = refs.length > 1 ? .28 : .36, h = w * s.width * 9 / 16 / s.height;
   refs.forEach((ref, i) => addPanel(ref, panels.length || refs.length === 1 ? { rect: { x: (e.clientX - s.left) / s.width - w / 2 + i * .03, y: (e.clientY - s.top) / s.height - h / 2 + i * .04, w, h } } : {}));
   drawTop(); drawSide();
@@ -501,9 +504,10 @@ function cardMenu(t, pl) {
     ['Open in a new window', () => newWindow([{ ref: t.ref }])],
     v && v.url && !v.thumb && ['Look for a picture again', () => findPicture(v)],
     t.img && ['Crop and edit…', () => openEditor(t.ref)],
+    !S.shelf.refs.includes(t.ref) && ['Put on the Shelf', () => toShelf([t.ref])],
     ['Add to playlist…', () => choosePlaylist([t.ref])],
     pl && ['Move earlier', () => move(-1)], pl && ['Move later', () => move(1)],
-    pl && ['Remove from this playlist', () => act('playlist', { id: pl.id, refs: pl.refs.filter(r => r !== t.ref) })],
+    pl && [pl === S.shelf ? 'Take off the Shelf' : 'Remove from this playlist', () => act('playlist', { id: pl.id, refs: pl.refs.filter(r => r !== t.ref) })],
     v && [v.watched ? 'Mark as not watched' : 'Mark as watched', () => act('update', { id: v.id, watched: !v.watched })],
     v && v.url && ['Open the website', () => window.open(v.url, '_blank', 'noopener')],
     v && v.clipOf && item(v.clipOf) && ['Open the full video here', () => { go('work'); addPanel('v:' + v.clipOf, { time: v.start }) }],
@@ -528,7 +532,7 @@ function drawSelBar() {
   const refs = [...picked], vids = refs.filter(r => r[0] === 'v').map(r => r.slice(2)), done = () => { setSelecting(false); draw() };
   const all = btn('Select all', () => { current().forEach(t => picked.add(t.ref)); drawGrid() });
   bar.replaceChildren(el('span', '', refs.length ? refs.length + ' selected' : 'Click items to select them'), all);
-  if (refs.length) bar.append(btn('Open together', () => { done(); play(refs) }), btn('Add to playlist', () => choosePlaylist(refs, done)));
+  if (refs.length) bar.append(btn('Open together', () => { done(); play(refs) }), btn('Put on the Shelf', async () => { await toShelf(refs); done() }), btn('Add to playlist', () => choosePlaylist(refs, done)));
   if (vids.length) { const kind = btn('Set type', () => menu(kind, KINDS.filter(k => k[0] !== 'photo').map(([k, name]) => [name, async () => { try { for (const id of vids) if (!item(id)?.image) await api('update', { id, kind: k }); await refresh(); tell('changed'); done() } catch (e) { toast(e.message) } }]))); bar.append(kind) }
   if (vids.length && S.profiles.length > 1) { const to = btn('Move to profile', () => moveMenu(to, vids, done)); bar.append(to) }
   if (vids.length) bar.append(btn('Add tags', async () => { const t = await ask('Add tags', 'Separate tags with commas.', '', [['Add']]); if (t) { await act('tag', { ids: vids, tags: t.split(',') }); done() } }));
@@ -549,14 +553,21 @@ const stage = $('stage'), panels = []; let arranged = false, topZ = 1;
 const GRIPS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 function boxOf(p) {
   const W = stage.clientWidth, H = stage.clientHeight, a = p.max ? { x: 0, y: 0, w: 1, h: 1 } : p, bw = a.w * W, bh = a.h * H;
+  if (p.max && p.ratio && p.angle) { // turned, so its corners have to fit
+    const g = p.angle * Math.PI / 180, c = Math.abs(Math.cos(g)), s = Math.abs(Math.sin(g)), h = Math.min(W / (c * p.ratio + s), H / (s * p.ratio + c)), w = h * p.ratio; return { l: (W - w) / 2, t: (H - h) / 2, w, h };
+  }
   if (!p.ratio) return { l: a.x * W, t: a.y * H, w: bw, h: bh };
   const w = Math.min(bw, bh * p.ratio), h = w / p.ratio; return { l: a.x * W + (bw - w) / 2, t: a.y * H + (bh - h) / 2, w, h };
 }
-function place(p) { if (!stage.clientWidth) return; const b = boxOf(p); Object.assign(p.el.style, { left: b.l + 'px', top: b.t + 'px', width: b.w + 'px', height: b.h + 'px' }); p.el.classList.toggle('small', b.w < 330) }
+function place(p) { if (!stage.clientWidth) return; const b = boxOf(p); Object.assign(p.el.style, { left: b.l + 'px', top: b.t + 'px', width: b.w + 'px', height: b.h + 'px', transform: p.angle ? `rotate(${p.angle}deg)` : '' }); p.el.classList.toggle('small', b.w < 330) }
 function setBox(p, b) { const W = stage.clientWidth, H = stage.clientHeight; Object.assign(p, { x: b.l / W, y: b.t / H, w: b.w / W, h: b.h / H }); place(p) }
 /* ratio is width divided by height; null lets the panel be any shape. */
 function setRatio(p, ratio) { if (ratio > 0) { p.natural = ratio; dress(p) } else reshape(p, ratio) }
 function reshape(p, ratio) { if (p.dead || ratio === p.ratio || (ratio !== null && !(ratio > 0 && isFinite(ratio)))) return; p.ratio = ratio; if (p.solo) return fitHere(); arranged ? place(p) : tile() }
+/* A player can be turned to any angle. On its side it takes up the space of its turned shape. */
+const onSide = p => p.angle % 180 === 90 || p.angle % 180 === -90, swapped = b => ({ l: b.l + (b.w - b.h) / 2, t: b.t + (b.h - b.w) / 2, w: b.h, h: b.w });
+const shownBox = p => onSide(p) ? swapped(boxOf(p)) : boxOf(p), setShown = (p, b) => setBox(p, onSide(p) ? swapped(b) : b);
+function spin(p, angle) { p.angle = (Math.round(angle * 10) / 10 % 360 + 360) % 360; arranged = true; place(p) }
 const raise = p => { p.el.style.zIndex = ++topZ };
 new ResizeObserver(() => arranged ? panels.forEach(place) : tile()).observe(stage);
 
@@ -568,16 +579,16 @@ function play(refs, inOrder) {
   fresh.slice(0, 12).forEach(r => addPanel(r));
   if (fresh.length > 12) toast('Opened the first 12. More than that at once gets very slow.');
 }
-function addPanel(ref, { queue, rect, i = 0, time = 0, paused = false, sound, loop, rate = 1, force } = {}) {
-  const p = { ref, queue, i, time, paused, sound, loop, rate, force, x: 0, y: 0, w: .4, h: .4, ratio: 16 / 9 };
+function addPanel(ref, { queue, rect, i = 0, time = 0, paused = false, sound, loop, rate = 1, angle = 0, force } = {}) {
+  const p = { ref, queue, i, time, paused, sound, loop, rate, angle, force, x: 0, y: 0, w: .4, h: .4, ratio: 16 / 9 };
   p.el = el('section', 'panel'); p.bar = el('div', 'bar'); p.screen = el('div', 'screen'); p.el.tabIndex = 0;
-  p.el.append(p.screen, p.bar, ...GRIPS.map(g => { const e = el('div', 'grip ' + g); e.onpointerdown = ev => grab(ev, p, g); return e }));
-  p.el.onpointerdown = e => { raise(p); if (!e.target.closest('button,input,.grip,.ctl')) grab(e, p, 'move') };
-  p.el.ondblclick = e => { if (S.settings.dblclick !== false && !e.target.closest('button,input,.ctl')) fill(p) };
+  p.el.append(p.screen, p.bar, ...GRIPS.map(g => { const e = el('div', 'grip ' + g); e.onpointerdown = ev => ev.shiftKey ? cropHere(ev, p, g) : grab(ev, p, g); return e }));
+  p.el.onpointerdown = e => { raise(p); if (!e.target.closest('button,input,.grip,.ctl')) e.shiftKey ? cropHere(e, p) : grab(e, p, 'move') };
+  p.el.ondblclick = e => { if (!e.shiftKey && S.settings.dblclick !== false && !e.target.closest('button,input,.ctl')) fill(p) };
   // An embedded player gets the mouse after a click, and gives it back when the mouse leaves.
   p.el.onpointerleave = () => { p.el.classList.remove('live'); if (document.activeElement?.tagName === 'IFRAME') { document.activeElement.blur(); focus() } };
   p.el.onkeydown = e => {
-    if (e.target !== p.el) return;
+    if (e.target !== p.el) return; if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); return spin(p, p.angle + (e.shiftKey ? -90 : 90)) }
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
     e.preventDefault(); arranged = true; const b = boxOf(p);
     if (e.shiftKey) { const k = 1 + (d[0] || -d[1]) * .05; if (b.w * k > 120) { b.w *= k; b.h *= k } } else { b.l += d[0] * 15; b.t += d[1] * 15 }
@@ -692,21 +703,23 @@ function arrangements(rs, W, H, main, count) {
   const twins = new Map(); more.sort((a, b) => b.score - a.score).forEach(x => { const k = x.boxes.map(b => Math.round(b.w / W * 25)).join(), n = twins.get(k) || 0; twins.set(k, n + 1); x.score -= n * .05 });
   return [...list, ...more.sort((a, b) => b.score - a.score).slice(0, want)];
 }
-const freshFit = () => ({ at: -1, n: 0, make: null }), ratios = () => panels.map(p => p.ratio || 1);
+const freshFit = () => ({ at: -1, n: 0, make: null }), ratios = () => panels.map(p => onSide(p) ? 1 / (p.ratio || 1) : p.ratio || 1);
 let fitting = freshFit(), plan = null;
 const mainAt = () => Math.max(0, panels.indexOf(fitting.main));
 function tile() {
   if (!panels.length || !stage.clientWidth) return; if (fitting.n !== panels.length) fitting = freshFit();
-  (fitting.make || evenly)(ratios(), stage.clientWidth, stage.clientHeight, mainAt()).forEach((b, i) => { panels[i].max = false; setBox(panels[i], b) });
+  (fitting.make || evenly)(ratios(), stage.clientWidth, stage.clientHeight, mainAt()).forEach((b, i) => { panels[i].max = false; setShown(panels[i], b) });
 }
 /* Each click shows the next arrangement, and a click with Shift the one before. */
 function autofit(e) {
   if (!panels.length || !stage.clientWidth) return; const W = stage.clientWidth, H = stage.clientHeight, rs = ratios(), count = S.settings.fits || 6;
+  // Those at an odd angle go to the nearest straight one.
+  const leaning = panels.filter(p => p.angle % 90); leaning.forEach(p => { p.angle = Math.round(p.angle / 90) * 90 % 360; arranged = true });
   // The large one is the player that was used last.
   fitting = { ...fitting, main: panels.reduce((a, b) => +b.el.style.zIndex > +a.el.style.zIndex ? b : a) };
   const key = JSON.stringify([W, H, count, mainAt(), rs.map(r => r.toFixed(3))]); if (plan?.key !== key) plan = { key, list: arrangements(rs, W, H, mainAt(), count) };
-  const list = plan.list, n = list.length, by = e?.shiftKey ? -1 : 1, now = panels.map(boxOf), same = boxes => boxes.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - now[i][k]) < W * .01));
-  let at = arranged || fitting.n !== panels.length || panels.some(p => p.max) ? 0 : (Math.max(fitting.at, by < 0 ? 0 : -1) + by + n) % n; if (same(list[at].boxes)) at = (at + by + n) % n;
+  const list = plan.list, n = list.length, by = e?.shiftKey ? -1 : 1, now = panels.map(shownBox), same = boxes => boxes.every((x, i) => ['l', 't', 'w', 'h'].every(k => Math.abs(x[k] - now[i][k]) < W * .01));
+  let at = arranged || fitting.n !== panels.length || panels.some(p => p.max) ? 0 : (Math.max(fitting.at, by < 0 ? 0 : -1) + by + n) % n; if (!leaning.length && same(list[at].boxes)) at = (at + by + n) % n;
   fitting = { ...fitting, at, n: panels.length, make: list[at].make }; arranged = false; tile(); toast(n > 1 ? `Autofit ${at + 1} of ${n}` + (list[at].name && ': ' + list[at].name) : 'Fitted to the window');
 }
 /* Some of the picture always stays where it can be grabbed. */
@@ -718,7 +731,7 @@ function ghost(d) {
   if (!d.box) { g.hidden = true; ghostPicture = ''; return }
   if (view !== 'work') { if (!d.over) return; go('work') }
   g.hidden = false; g.className = ghostPicture ? '' : 'outline'; const image = ghostPicture ? `url("${ghostPicture}")` : ''; if (g.dataset.image !== image) { g.style.backgroundImage = image; g.dataset.image = image }
-  const s = stage.getBoundingClientRect(); Object.assign(g.style, { left: d.box.l - s.left + 'px', top: d.box.t - s.top + 'px', width: d.box.w + 'px', height: d.box.h + 'px' });
+  const s = stage.getBoundingClientRect(); Object.assign(g.style, { left: d.box.l - s.left + 'px', top: d.box.t - s.top + 'px', width: d.box.w + 'px', height: d.box.h + 'px', transform: d.angle ? `rotate(${d.angle}deg)` : '' });
 }
 /* A still of a player, for the window it is dragged to. Sites don't let their players be copied, so those use the thumbnail. */
 function still(p) {
@@ -739,11 +752,56 @@ function desktop() {
   }).catch(() => { });
   return map;
 }
+/* Where a part b of a turned box o has to be, so that it covers the same spot once it is turned about its own middle. */
+function around(o, b, a) {
+  const x = b.l + b.w / 2 - o.l - o.w / 2, y = b.t + b.h / 2 - o.t - o.h / 2, cx = o.l + o.w / 2 + x * Math.cos(a) - y * Math.sin(a), cy = o.t + o.h / 2 + x * Math.sin(a) + y * Math.cos(a);
+  return { l: cx - b.w / 2, t: cy - b.h / 2, w: b.w, h: b.h };
+}
+/* Dragging the turn button turns a player freely, and a click turns it a quarter. */
+function turnButton(p) {
+  const b = btn('⟳', null, 'turn', 'Turn'); b.title = 'Click to turn a quarter. Drag to turn freely.'; let dragged = false;
+  b.onclick = e => { if (!dragged) spin(p, Math.round(p.angle / 90) * 90 + (e.shiftKey ? -90 : 90)); dragged = false };
+  b.onpointerdown = e => {
+    if (e.button) return; e.preventDefault(); e.stopPropagation(); raise(p); dragged = false; b.setPointerCapture(e.pointerId);
+    const s = stage.getBoundingClientRect(), o = boxOf(p), at = m => Math.atan2(m.clientY - s.top - o.t - o.h / 2, m.clientX - s.left - o.l - o.w / 2) * 180 / Math.PI, from = at(e), was = p.angle;
+    b.onpointermove = m => {
+      if (!dragged && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 5) return; if (!dragged) { dragged = true; p.el.classList.add('turning') }
+      let a = was + at(m) - from; const step = m.shiftKey ? 15 : 90, near = Math.round(a / step) * step; if (m.shiftKey || Math.abs(a - near) < 4) a = near; spin(p, a);
+    };
+    b.onpointerup = b.onpointercancel = () => { b.onpointermove = null; p.el.classList.remove('turning'); if (dragged) setTimeout(() => { dragged = false }) };
+  };
+  return b;
+}
+/* With Shift, dragging over a picture or video keeps only that part, dragging an edge trims it, and a click opens the editor. */
+function cropHere(e, p, how) {
+  if (e.button) return; e.preventDefault(); e.stopPropagation(); const t = thing(p.ref), m = p.screen.querySelector(':scope>video,:scope>img');
+  if (!m || !p.natural || !canEdit(p, t)) return toast(t?.v?.kind === 'audio' ? 'There is no picture to crop.' : 'This website’s own player can’t be cropped. Use ⋯ to switch to the app’s player.');
+  const s = stage.getBoundingClientRect(), o = boxOf(p), a = p.angle * Math.PI / 180, limit = v => Math.min(1, Math.max(0, v)), el2 = el('div', 'cutting');
+  const at = m => { const x = m.clientX - s.left - o.l - o.w / 2, y = m.clientY - s.top - o.t - o.h / 2; return [limit((x * Math.cos(a) + y * Math.sin(a)) / o.w + .5), limit((y * Math.cos(a) - x * Math.sin(a)) / o.h + .5)] }, [x0, y0] = at(e);
+  let cut = null;
+  const move = m => {
+    if (!cut && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 6) return; if (!cut) { p.screen.append(el2); stage.classList.add('cropping') } const [x, y] = at(m);
+    let l = 0, r = 1, n = 0, b = 1; if (!how) { l = Math.min(x0, x); r = Math.max(x0, x); n = Math.min(y0, y); b = Math.max(y0, y) }
+    else { if (how.includes('w')) l = Math.min(x, .95); if (how.includes('e')) r = Math.max(x, .05); if (how.includes('n')) n = Math.min(y, .95); if (how.includes('s')) b = Math.max(y, .05) }
+    cut = { x: l, y: n, w: r - l, h: b - n }; Object.assign(el2.style, { left: l * 100 + '%', top: n * 100 + '%', width: cut.w * 100 + '%', height: cut.h * 100 + '%' });
+  };
+  const stop = () => { removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', stop, true); removeEventListener('keydown', esc, true); el2.remove(); stage.classList.remove('cropping') };
+  const esc = k => { if (k.key === 'Escape') { k.preventDefault(); k.stopPropagation(); stop() } };
+  const up = async () => {
+    stop(); if (!cut) return openEditor(p.ref, p); if (cut.w * o.w < 24 || cut.h * o.h < 24) return toast('That part is too small.');
+    const was = editOf(p.ref), c = was.crop || WHOLE, before = { x: p.x, y: p.y, w: p.w, h: p.h, max: p.max }, put = edit => act('edit', { ref: p.ref, edit });
+    if (!await put({ ...was, crop: { x: c.x + cut.x * c.w, y: c.y + cut.y * c.h, w: cut.w * c.w, h: cut.h * c.h } }) || p.dead) return;
+    // What is left stays where it was.
+    arranged = true; p.max = false; setBox(p, around(o, { l: o.l + cut.x * o.w, t: o.t + cut.y * o.h, w: cut.w * o.w, h: cut.h * o.h }, a));
+    toast('Cropped. The file itself is unchanged.', 'Undo', async () => { if (await put(was) && !p.dead) { Object.assign(p, before); place(p) } });
+  };
+  addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', stop, true); addEventListener('keydown', esc, true);
+}
 function grab(e, p, how) {
   if (e.button || (p.max && how !== 'move') || document.fullscreenElement === p.el) return;
   e.preventDefault(); e.stopPropagation(); raise(p); p.el.focus({ preventScroll: true });
   const W = stage.clientWidth, H = stage.clientHeight, o = boxOf(p), sx = e.clientX, sy = e.clientY, r = p.ratio, el = p.el;
-  const near = panels.filter(q => q !== p).map(boxOf), xs = [0, W, ...near.flatMap(b => [b.l, b.l + b.w])], ys = [0, H, ...near.flatMap(b => [b.t, b.t + b.h])];
+  const near = panels.filter(q => q !== p).map(shownBox), xs = [0, W, ...near.flatMap(b => [b.l, b.l + b.w])], ys = [0, H, ...near.flatMap(b => [b.t, b.t + b.h])];
   const snap = (v, at) => { let b = v, d = 9; at.forEach(a => { if (Math.abs(a - v) < d) { d = Math.abs(a - v); b = a } }); return b };
   let moved = false, target = null, away = false; const area = stage.getBoundingClientRect(), hold = { x: (sx - area.left - o.l) / o.w, y: (sy - area.top - o.t) / o.h };
   const desk = how === 'move' && peers.size ? desktop() : null, told = new Set(), outline = S.settings.drag === 'outline'; let picture;
@@ -754,31 +812,37 @@ function grab(e, p, how) {
       const over = away && x >= o.l && x < o.l + o.w && y >= o.t && y < o.t + o.h, near = box.l < o.l + o.w && box.l + box.w > o.l && box.t < o.t + o.h && box.t + box.h > o.t;
       if (!over && !near) { if (told.delete(o.id)) tell('ghost', { to: o.id }); continue }
       const there = { l: (box.l - o.l) / o.k, t: (box.t - o.t) / o.k, w: box.w / o.k, h: box.h / o.k }; if (over && !under) under = { id: o.id, box: there };
-      picture ??= still(p); tell('ghost', { to: o.id, box: there, over, ...(told.has(o.id) ? {} : { picture }) }); told.add(o.id);
+      picture ??= still(p); tell('ghost', { to: o.id, box: there, angle: p.angle, over, ...(told.has(o.id) ? {} : { picture }) }); told.add(o.id);
     }
     return under;
   };
   const move = m => {
-    const dx = m.clientX - sx, dy = m.clientY - sy;
+    let dx = m.clientX - sx, dy = m.clientY - sy;
     if (!moved) { if (Math.hypot(dx, dy) < 5 || p.max) return; moved = true; arranged = true; el.setPointerCapture(e.pointerId); stage.classList.add('moving') }
     if (how === 'move') {
       const b = { l: o.l + dx, t: o.t + dy, w: o.w, h: o.h }, outside = m.clientX < 0 || m.clientY < 0 || m.clientX >= innerWidth || m.clientY >= innerHeight;
-      away = outside;
+      away = outside; if (!$('shelf').hidden) { const s = $('shelf').getBoundingClientRect(); $('shelf').classList.toggle('drop', !away && m.clientX < s.right && m.clientY > s.top) }
       const l = snap(b.l, xs), rr = snap(b.l + b.w, xs), t = snap(b.t, ys), bb = snap(b.t + b.h, ys);
       b.l = l !== b.l ? l : rr - b.w; b.t = t !== b.t ? t : bb - b.h; setBox(p, away && peers.size ? b : inReach(b));
       if (desk) { target = reach(m, boxOf(p)); el.classList.toggle('leaving', !!target && outline) } return;
     }
+    // On a turned player, the edges are followed in its own directions.
+    const a = p.angle * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a); if (a) { [dx, dy] = [dx * cos + dy * sin, dy * cos - dx * sin]; xs.length = ys.length = 0 }
     const E = how.includes('e'), Wst = how.includes('w'), S = how.includes('s'), N = how.includes('n');
     let w = E ? snap(o.l + o.w + dx, xs) - o.l : Wst ? o.l + o.w - snap(o.l + dx, xs) : o.w, h = S ? snap(o.t + o.h + dy, ys) - o.t : N ? o.t + o.h - snap(o.t + dy, ys) : o.h;
     if (r) { // keep the proportions, following whichever direction was pulled further
       const byWidth = (E || Wst) && (!(S || N) || Math.abs(w - o.w) >= Math.abs(h - o.h) * r);
       w = Math.max(byWidth ? w : h * r, 120, 70 * r); h = w / r;
     } else { w = Math.max(w, 200); h = Math.max(h, 120) }
-    setBox(p, inReach({ l: Wst ? o.l + o.w - w : o.l, t: N ? o.t + o.h - h : o.t, w, h }));
+    const b = { l: Wst ? o.l + o.w - w : o.l, t: N ? o.t + o.h - h : o.t, w, h };
+    setBox(p, inReach(a ? around(o, b, a) : b));
   };
   const up = m => {
     removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
     stage.classList.remove('moving'); el.classList.remove('leaving');
+    // A player dropped on the Shelf is put away there.
+    const sh = $('shelf').getBoundingClientRect(); $('shelf').classList.remove('drop');
+    if (moved && how === 'move' && m.type === 'pointerup' && !away && !$('shelf').hidden && m.clientX < sh.right && m.clientY > sh.top) { toShelf([p.ref]); setBox(p, o); return closePanel(p) }
     if (away && how === 'move' && peers.size) { const back = () => setBox(p, inReach({ ...boxOf(p) })); if (m.type === 'pointerup') return handOver(p, back, hold, target); tell('ghost'); setBox(p, o) }
     else if (told.size) tell('ghost');
     if (!moved && how === 'move' && m.type === 'pointerup' && !e.target.closest('.bar')) tap(p);
@@ -949,6 +1013,8 @@ function panelMenu(anchor, p, t) {
     t.v && t.v.kind !== 'audio' && ['Color: ' + (item(t.v.id)?.color ?? 100) + '%', () => menu(anchor, ['Color of this video', ...COLORS.map(c => [c ? c + '%' + (c === 100 ? ' (as it is)' : '') : 'Black and white', () => act('update', { id: t.v.id, color: c })])])],
     t.v && t.v.url && !t.v.hasFile && p.el.classList.contains('embed') && ['Switch to the app’s player', () => switchPlayer(p)],
     m && m.src.includes('/stream/') && ['Switch to the site’s player', () => { p.force = 'site'; show(p) }],
+    !S.shelf.refs.includes(p.ref) && ['Put on the Shelf', () => toShelf([p.ref])],
+    !p.solo && p.angle && ['Turn back straight', () => spin(p, 0)],
     p.solo ? ['Open in the workspace', () => { const x = alone(p); closeHere(); go('work'); addPanel(x.ref, { ...x, queue: undefined, i: 0 }) }] : ['Move to another window…', () => sendMenu(anchor, p)],
     ['Full screen', () => p.el.requestFullscreen().catch(() => toast('Full screen isn’t available here.'))],
     t.v && t.v.url && ['Open the website', () => window.open(t.v.url, '_blank', 'noopener')]]);
@@ -971,7 +1037,7 @@ async function show(p) {
   p.el.setAttribute('aria-label', t.title); p.at = undefined; p.el.classList.remove('live', 'embed'); p.soundSet = false; clearTimeout(p.check);
   const at = p.want = p.time, still = p.paused; p.on = still ? false : undefined; p.el.classList.remove('on'); labelPlay(); p.time = 0; p.paused = false;
   const title = el('b', '', (p.queue && !p.solo ? `${p.i + 1}/${p.queue.length} · ` : '') + t.title), more = btn('⋯', () => panelMenu(more, p, t), '', 'More'); title.title = t.title;
-  p.bar.replaceChildren(title, ...(p.queue && p.queue.length > 1 ? [btn('‹', () => step(p, -1), '', 'Previous'), btn('›', () => step(p, 1), '', 'Next')] : []), more, p.solo ? btn('⤢', () => p.el.requestFullscreen().catch(() => { }), '', 'Full screen') : btn('⤢', () => fill(p), '', 'Fill the workspace'), btn('✕', () => closePanel(p), '', p.solo ? 'Close (Esc)' : 'Close'));
+  p.bar.replaceChildren(title, ...(p.queue && p.queue.length > 1 ? [btn('‹', () => step(p, -1), '', 'Previous'), btn('›', () => step(p, 1), '', 'Next')] : []), ...(p.solo ? [] : [turnButton(p)]), more, p.solo ? btn('⤢', () => p.el.requestFullscreen().catch(() => { }), '', 'Full screen') : btn('⤢', () => fill(p), '', 'Fill the workspace'), btn('✕', () => closePanel(p), '', p.solo ? 'Close (Esc)' : 'Close'));
   const local = src => {
     const m = el('video'); m.autoplay = !still; m.playsInline = true; if (t.pic) m.poster = t.pic;
     // An old player can still report in after it was replaced; it must not speak for the new one.
@@ -1107,7 +1173,7 @@ async function saveLayout(name) {
   const others = team().filter(w => w.id !== me); collected = []; others.forEach(w => tell('collect', { to: w.id }));
   for (let i = 0; i < 20 && collected.length < others.length; i++) await new Promise(r => setTimeout(r, 50));
   const all = [{ from: me, part: mine.part, ...snapshot() }, ...collected].sort((a, b) => a.part - b.part);
-  const list = all.flatMap((w, screen) => w.panels.map(({ ref, time, paused, sound, loop, rate, rect }) => ({ ref, time, paused, sound, loop: loop === false ? 'off' : !!loop, rate, ...rect, screen })));
+  const list = all.flatMap((w, screen) => w.panels.map(({ ref, time, paused, sound, loop, rate, angle, rect }) => ({ ref, time, paused, sound, loop: loop === false ? 'off' : !!loop, rate, angle, ...rect, screen })));
   const real = (await api('desktop').catch(() => ({}))).windows || [];
   const screens = all.map(w => { const r = real.find(x => x.title === titleOf(w.from)); return { ...w.desk, ...(r && { cx: r.l + r.w / 2, cy: r.t + r.h / 2 }) } });
   const done = await act('layout', { name: n, panels: list, screens }); if (done) {
@@ -1119,7 +1185,7 @@ async function saveLayout(name) {
 async function openLayout(l, full) {
   const count = Math.max(1, (l.screens || []).length), sets = Array.from({ length: count }, () => []), wins = team();
   go('work');
-  l.panels.forEach(({ ref, time, paused, sound, loop, rate, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, sound, loop: loop === 'off' ? false : loop || undefined, rate, rect: { x, y, w, h } }));
+  l.panels.forEach(({ ref, time, paused, sound, loop, rate, angle, screen = 0, x, y, w, h }) => sets[Math.min(screen, count - 1)].push({ ref, time, paused, sound, loop: loop === 'off' ? false : loop || undefined, rate, angle, rect: { x, y, w, h } }));
   let part = Math.max(...wins.map(w => w.part));
   wins.forEach((w, k) => { if (w.id === me) { [...panels].forEach(closePanel); loadPanels(sets[k] || []); openedLayout = l.id; drawTop(); drawSide() } else tell('load', { to: w.id, panels: sets[k] || [] }) });
   for (let k = wins.length; k < count; k++) await newWindow(sets[k], { as: { n: mine.n, group: mine.group, part: ++part }, bounds: l.screens[k] });
@@ -1267,6 +1333,45 @@ async function openEditor(ref, p) {
   d.onkeydown = ev => { if (ev.ctrlKey && ev.key.toLowerCase() === 'z') { ev.preventDefault(); undo.click() } ev.stopPropagation() };
 }
 
+/* ---------- the Shelf ---------- */
+/* Every profile has one: things set aside for later. In a workspace it can stand beside the videos, and there it can
+   also show any other part of the library to drag from. Whether it is open, and its width, are kept for next time. */
+const kept = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v) } catch { } return null };
+let shelfFrom = 'shelf', shelfFind = '', shelfSig = '', shelfMore = 0;
+async function toShelf(refs) { const fresh = refs.filter(r => !S.shelf.refs.includes(r)); if (!fresh.length) return toast('Already on the Shelf'); if (await act('playlist', { id: 'shelf', add: fresh })) toast(fresh.length === 1 ? 'Put on the Shelf' : fresh.length + ' put on the Shelf') }
+function showShelf(on) { $('shelf').hidden = $('shelfGrip').hidden = !on; kept('shelf', on ? 1 : 0); drawTop(); drawShelf() }
+/* What another section has, without going there. */
+function listOf(v) { const was = view; view = v; try { return current(true) } finally { view = was } }
+function drawShelf() {
+  const box = $('shelf'); if (box.hidden || dragging) return;
+  const from = [['shelf', 'Shelf'], ...VIEWS.filter(v => v[0] !== 'src').map(([id, n]) => [id, n])], sites = sources().map(s => ['src:' + s.id, s.name]), lists = S.playlists.map(p => ['pl:' + p.id, p.name]), tags = allTags().map(t => ['tag:' + t.name, t.name]);
+  if (![...from, ...sites, ...lists, ...tags].some(x => x[0] === shelfFrom)) shelfFrom = 'shelf';
+  const words = shelfFind.toLowerCase().split(/\s+/).filter(Boolean), all = listOf(shelfFrom).filter(t => words.every(w => (t.title + ' ' + (t.v ? t.v.tags.join(' ') + ' ' + t.v.author : '')).toLowerCase().includes(w))), list = all.slice(0, PAGE * (1 + shelfMore));
+  const sig = JSON.stringify([shelfFrom, shelfFind, all.length, from, sites, lists, tags, list.map(t => [t.ref, t.title, t.pic])]); if (sig === shelfSig && box.firstChild) return; shelfSig = sig;
+  let head = box.querySelector('.shTop'); if (!head) {
+    head = el('div', 'shTop'); const pick = el('select'), find = el('input'); pick.setAttribute('aria-label', 'What to show here'); find.type = 'search'; find.placeholder = 'Search'; find.setAttribute('aria-label', 'Search here');
+    pick.onchange = () => { shelfFrom = pick.value; shelfMore = 0; drawShelf(); box.querySelector('.shList').scrollTop = 0 }; find.oninput = () => { shelfFind = find.value; shelfMore = 0; drawShelf() };
+    head.append(pick, btn('✕', () => showShelf(false), '', 'Close the Shelf'), find); box.append(head, el('div', 'shList'));
+  }
+  const pick = head.querySelector('select'), group = (name, l) => { if (!l.length) return []; const g = el('optgroup'); g.label = name; g.append(...l.map(opt)); return [g] }, opt = ([id, n]) => { const o = el('option', '', n); o.value = id; return o };
+  pick.replaceChildren(...from.slice(0, 1).map(opt), ...group('Library', from.slice(1)), ...group('Sources', sites), ...group('Playlists', lists), ...group('Tags', tags)); pick.value = shelfFrom;
+  const own = shelfFrom === 'shelf' ? S.shelf : null, grid = box.querySelector('.shList'), at = grid.scrollTop;
+  grid.replaceChildren(...list.map(t => shelfTile(t, own)), ...(all.length > list.length ? [btn('Show more', () => { shelfMore++; drawShelf() }, 'btn')] : []));
+  if (!list.length) grid.append(el('p', '', words.length ? 'No matches.' : own ? 'Drag things here from your other tabs, from the workspace, or from a web page. Then drag them out when you want them.' : 'Nothing here yet.')); grid.scrollTop = at;
+}
+function shelfTile(t, own) {
+  const c = el('article', 'shTile'), pic = btn('', () => play([t.ref]), 'pic', t.title); c.title = t.title; if (t.pic) pic.append(picture(t.pic)); else { pic.classList.add('none'); pic.textContent = t.title }
+  c.append(pic, el('span', '', t.title)); if (own) c.append(btn('✕', () => act('playlist', { id: 'shelf', refs: own.refs.filter(r => r !== t.ref) }), 'off', 'Take “' + t.title + '” off the Shelf'));
+  c.oncontextmenu = e => { e.preventDefault(); menu({ left: e.clientX, top: e.clientY, bottom: e.clientY }, fullMenu(t, own)) }; makeDraggable(c, t, own); return c;
+}
+{
+  const box = $('shelf'), grip = $('shelfGrip'), width = w => { w = Math.round(Math.min(innerWidth * .5, Math.max(150, w))); box.style.width = w + 'px'; grip.setAttribute('aria-valuenow', w); return w };
+  width(+kept('shelfWidth') || 230); if (kept('shelf') === '1') box.hidden = grip.hidden = false;
+  grip.onpointerdown = e => { e.preventDefault(); grip.setPointerCapture(e.pointerId); const from = e.clientX - box.offsetWidth; grip.onpointermove = m => width(m.clientX - from); grip.onpointerup = grip.onpointercancel = () => { grip.onpointermove = null; kept('shelfWidth', box.offsetWidth) } };
+  grip.onkeydown = e => { const by = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (by) { e.preventDefault(); kept('shelfWidth', width(box.offsetWidth + by)) } };
+  box.addEventListener('dragover', () => box.classList.add('drop')); box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop') }); addEventListener('drop', () => box.classList.remove('drop'), true); addEventListener('dragend', () => box.classList.remove('drop'), true);
+}
+
 /* ---------- add and edit ---------- */
 $('addBtn').onclick = () => { $('addErr').textContent = ''; $('addDlg').showModal(); $('addText').focus() };
 $('mediaBtn').onclick = async () => {
@@ -1291,7 +1396,7 @@ function sendFile(f, to, progress) {
 }
 const KNOWN = /\.(mp4|m4v|webm|mov|ogv|mkv|mp3|m4a|aac|ogg|oga|opus|wav|flac|jpe?g|png|gif|webp|avif|bmp)$/i;
 async function dropFiles(files, spot) {
-  const pl = playlist(), to = pl ? pl.id : '', inWork = view === 'work', sum = { added: 0, duplicates: 0, skipped: [], ids: [] };
+  const pl = playlist(), to = spot?.shelf ? 'shelf' : pl ? pl.id : '', inWork = view === 'work', sum = { added: 0, duplicates: 0, skipped: [], ids: [] };
   for (const [n, f] of [...files].entries()) {
     if (!KNOWN.test(f.name)) { sum.skipped.push(f.name); continue }
     const say = k => toast(`Copying ${f.name}${files.length > 1 ? ` (${n + 1} of ${files.length})` : ''}: ${Math.round(k * 100)}%`); let last = 0; say(0);
@@ -1311,7 +1416,7 @@ function fromPage(data) {
   return src.startsWith(location.origin) ? null : { src, title: img?.getAttribute('alt') || '', link: /^http/i.test(uri) ? uri : '' };
 }
 async function dropFromPage({ src, title, link }, files, spot) {
-  const pl = playlist(), to = pl ? pl.id : '', inWork = view === 'work';
+  const pl = playlist(), to = spot?.shelf ? 'shelf' : pl ? pl.id : '', inWork = view === 'work';
   try {
     const open = r => { if (inWork && view === 'work' && r.ids.length) openAt(r.ids.map(id => 'v:' + id), spot) };
     const byLink = async () => { const r = await api('add', { text: link, playlist: to }); await refresh(); tell('changed'); open(r); toast(r.added ? 'Added the link' : r.duplicates ? 'Already in your library' : 'That can’t be added.') };
@@ -1327,7 +1432,7 @@ addEventListener('dragover', e => { if (!droppable(e)) return; e.preventDefault(
 addEventListener('drop', e => {
   if (!droppable(e)) return; e.preventDefault(); if ($('addDlg').open) $('addDlg').close();
   const files = [...e.dataTransfer.files], page = e.dataTransfer.types.includes('text/uri-list') || e.dataTransfer.types.includes('text/html') ? fromPage(e.dataTransfer) : {};
-  const spot = { clientX: e.clientX, clientY: e.clientY }; if (page === null) return; if (page.src || page.link) return dropFromPage(page, files.filter(f => KNOWN.test(f.name)), spot);
+  const spot = { clientX: e.clientX, clientY: e.clientY, shelf: !!e.target.closest?.('#shelf') }; if (page === null) return; if (page.src || page.link) return dropFromPage(page, files.filter(f => KNOWN.test(f.name)), spot);
   const text = files.find(f => /\.txt$/i.test(f.name)); if (text && files.length === 1) { $('addBtn').click(); readLinks(text) } else if (files.length) dropFiles(files, spot);
 });
 
