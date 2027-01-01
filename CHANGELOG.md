@@ -1,5 +1,14 @@
 # What changed
 
+## 1.17.0
+
+- Two profiles can be open at once, each in its own window. The profile menu has **Open in a second window**, and switching profile no longer changes the other windows
+- Things dragged from a window of one profile into a window of another are copied there. **Move instead** takes them out of the first
+- Workspaces are now called pages
+- **Pages** in the top bar turns a window into another page without leaving full screen: a saved one, one that was open before, an empty one, or those of another profile. **Page Up** and **Page Down** go through them. What was open on a page comes back with it
+- A smaller page in front of a bigger one stays there when the bigger one is clicked, and things can be dragged from one onto the other, players too. **Settings > Keep smaller pages in front** turns this off
+- In Details, Pictures and Photos, pictures keep their own shape and fit together, without bars beside tall ones
+
 ## 1.16.0
 
 - **Settings > Remove plain backgrounds from photos** takes away white or black backgrounds in the workspace, so only the subject shows. **Crop and edit > Background** does it for a single photo, and **Save as a new picture** then keeps it see-through

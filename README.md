@@ -10,9 +10,9 @@ Your own shelf for videos, audio and photos. Paste links and get cards you can c
 - **Your own files too.** Choose videos, audio and photos from your computer, or drop them on the app.
 - **See it your way.** Full details, just pictures at any size, or just names.
 - **Plays from most video sites.** It uses the site's own player, or plays the video itself on the many sites [yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
-- **A workspace for playing several things at once.** Just the pictures, with controls when you point at them. Drag, resize and overlap them, and play or pause them together.
-- **More than one monitor.** Extend a workspace across windows, or open separate ones, and drag players between them.
-- **Saved workspaces.** Keep an arrangement, including where each video was up to and which window it was in.
+- **A page for playing several things at once.** Just the pictures, with controls when you point at them. Drag, resize and overlap them, and play or pause them together.
+- **More than one monitor.** Extend a page across windows, or open separate ones, and drag players between them.
+- **Saved pages.** Keep an arrangement, including where each video was up to and which window it was in.
 - **Playlists, tags, favorites and watched marks.** A playlist can mix videos, audio and photos.
 - **Downloads.** Save a copy to your computer using [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org), which the app offers to fetch the first time.
 - **Clips.** Cut a piece out of a downloaded video or audio file. It gets its own card and file.
@@ -23,7 +23,7 @@ Your own shelf for videos, audio and photos. Paste links and get cards you can c
 - **A password** when the app opens, if you want one.
 - **Updates from inside the app.**
 
-![The workspace: several players arranged together](docs/workspace.png)
+![The page: several players arranged together](docs/workspace.png)
 
 ## Install (Windows)
 

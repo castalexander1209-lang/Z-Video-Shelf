@@ -188,36 +188,69 @@ class Reopening(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
-    def test_each_has_its_own_library(self):
+    def setUp(self):
         kept = json.loads(json.dumps(z.db))
         self.addCleanup(lambda: (z.db.clear(), z.db.update(kept)))
+        self.addCleanup(setattr, z.asked, "profile", None)
         real, z.fetch_preview = z.fetch_preview, lambda vid: None
         self.addCleanup(setattr, z, "fetch_preview", real)
-        z.db.update(items=[dict(z.ITEM, id="a" * 32, url="https://example.com/1", title="Old")], playlists=[{"id": "b" * 32, "name": "P", "refs": ["v:" + "a" * 32]}], layouts=[], folders=["/one"])
+        z.asked.profile = ""
+        z.db.update(items=[dict(z.ITEM, id="a" * 32, url="https://example.com/1", title="Old", profile="")], playlists=[{"id": "b" * 32, "name": "P", "refs": ["v:" + "a" * 32], "profile": ""}], layouts=[], folders=[],
+                    profiles=[{"id": "", "name": "Main", "folders": ["/one"]}])
         z.save()
-        names = lambda: [v["url"][-1] for v in z.do_state({})["items"]]
+
+    def names(self):
+        return [v["url"][-1] for v in z.do_state({})["items"]]
+
+    def test_each_has_its_own_library(self):
         z.do_profile({"do": "rename", "id": "", "name": "First"})
         with self.assertRaises(z.Problem):
             z.do_profile({"do": "new", "name": "first"})
         z.do_playlist({"id": "shelf", "add": ["v:" + "a" * 32], "name": "Other"})
         self.assertEqual(z.do_state({})["shelf"], {"id": "shelf", "name": "Shelf", "refs": ["v:" + "a" * 32]})
-        z.do_profile({"do": "new", "name": "Second"})
-        self.assertEqual(z.do_state({})["shelf"]["refs"], [])
+        second = z.do_profile({"do": "new", "name": "Second"})["id"]
+        self.assertEqual(self.names(), ["1"], "the window that asked stays where it is until it says otherwise")
+        z.asked.profile = second
         state = z.do_state({})
-        second = state["profile"]
-        self.assertEqual((state["items"], state["playlists"], state["folders"]), ([], [], []))
+        self.assertEqual((state["profile"], state["items"], state["playlists"], state["folders"], state["shelf"]["refs"]), (second, [], [], [], []))
         self.assertEqual(z.do_add({"text": "https://example.com/1 https://example.com/2"})["added"], 2)
         with self.assertRaises(z.Problem):
             z.do_profile({"do": "delete", "id": second})
-        z.do_profile({"id": ""})
-        self.assertEqual((names(), z.do_state({})["folders"]), (["1"], ["/one"]))
+        z.asked.profile = ""
+        self.assertEqual((self.names(), z.do_state({})["folders"]), (["1"], ["/one"]))
         with self.assertRaises(z.Problem):
             z.do_profile({"do": "delete", "id": second})
         z.do_profile({"do": "move", "id": second, "ids": ["a" * 32]})
-        self.assertEqual((names(), z.do_state({})["playlists"][0]["refs"]), ([], []))
-        z.do_profile({"id": second})
-        self.assertEqual(len(names()), 3)
+        self.assertEqual((self.names(), z.do_state({})["playlists"][0]["refs"]), ([], []))
+        z.asked.profile = second
+        self.assertEqual(len(self.names()), 3)
+        z.asked.profile = "gone"  # deleted meanwhile: the one used last
+        self.assertEqual(z.do_state({})["profile"], second)
 
+    def test_copies_between_them_share_the_file(self):
+        handle, path = tempfile.mkstemp(".mp4")
+        os.close(handle)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        z.find("a" * 32).update(file=path, tags=["x"], edit={"rot": 90}, fav=True)
+        second = z.do_profile({"do": "new", "name": "Second"})["id"]
+        z.asked.profile = second
+        got = z.do_adopt({"refs": ["v:" + "a" * 32, "v:" + "c" * 32]})
+        new = got["places"]["v:" + "a" * 32][2:]
+        self.assertEqual((list(got["places"]), got["from"], got["copied"]), (["v:" + "a" * 32], "Main", ["a" * 32]))
+        v = z.find(new)
+        self.assertEqual((v["profile"], v["file"], v["tags"], v["edit"], v["fav"]), (second, path, ["x"], {"rot": 90}, False))
+        self.assertEqual(z.do_adopt({"refs": ["v:" + "a" * 32]})["copied"], [], "not twice")
+        z.do_delete({"id": "a" * 32, "file": True})
+        self.assertTrue(os.path.exists(path), "the copy still needs it")
+        z.do_delete({"id": new, "file": True})
+        self.assertFalse(os.path.exists(path))
+
+    def test_folders_from_older_versions(self):
+        z.db["folders"] = ["/two"]
+        with open(z.DB, "w", encoding="utf-8") as f:
+            json.dump(z.db, f)
+        z.load()
+        self.assertEqual(z.do_state({})["folders"], ["/one", "/two"])
 
 class WebPictures(unittest.TestCase):
     def test_keeps_a_copy(self):
@@ -268,6 +301,15 @@ class Monitors(unittest.TestCase):
         self.assertTrue(z.card_colors())
         z.do_settings({"cardColors": False})
         self.assertFalse(z.card_colors())
+
+    def test_only_a_smaller_page_over_a_bigger_one_stays_in_front(self):
+        big, small, beside, same = (0, 0, 1900, 1000), (100, 100, 700, 600), (1900, 0, 2400, 500), (10, 10, 1880, 990)
+        front = lambda a, *others: z.front_page(0, dict(enumerate((a,) + others)))
+        self.assertTrue(front(small, big))
+        self.assertFalse(front(big, small))
+        self.assertFalse(front(beside, big), "not over it")
+        self.assertFalse(front(same, big), "about as large")
+        self.assertTrue(z.WINDOW_TITLE.fullmatch("Page 2, screen 1 - Z Video Shelf"))
 
     def test_choices_are_kept_for_each_tab(self):
         self.addCleanup(z.db["settings"].pop, "view", None)

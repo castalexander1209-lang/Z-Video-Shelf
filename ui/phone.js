@@ -6,8 +6,10 @@ const btn = (text, fn, cls) => { const b = el('button', cls, text); b.type = 'bu
 const clock = t => { t = Math.max(0, Math.round(t || 0)); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(t % 60).padStart(2, '0'); return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + s };
 let S = { items: [], playlists: [], settings: {}, jobs: {}, tools: {} }, photos = [], view = 'all', shown = 60, list = [], timer;
 
+let prof = null; try { prof = localStorage.getItem('profile') } catch { }
+function setProf(id) { prof = id; try { localStorage.setItem('profile', id) } catch { } }
 async function api(name, body = {}) {
-  let r; try { r = await fetch('/api/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }
+  let r; try { r = await fetch('/api/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(prof === null ? {} : { 'X-Profile': prof || 'main' }) }, body: JSON.stringify(body) }) }
   catch { throw Error('Can’t reach your computer. Check that it is on, and that Tailscale is connected on both devices.') }
   if (r.status === 401) { gate(); throw Error('Type your password again.') }
   let d = {}; try { d = await r.json() } catch { } if (!r.ok) throw Error(r.status === 502 ? 'Z Video Shelf isn’t running on your computer.' : d.error || 'Something went wrong.'); return d;
@@ -15,7 +17,7 @@ async function api(name, body = {}) {
 let toastTimer; function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true }, 4500) }
 const act = async (name, body, said) => { try { const r = await api(name, body); await refresh(); if (said) toast(said); return r } catch (e) { toast(e.message) } };
 async function refresh() {
-  clearTimeout(timer); const was = S.profile; S = await api('state'); if (was !== undefined && was !== S.profile) { view = 'all'; lastSource = ''; shown = 60; photos = []; api('scan').then(r => { photos = r.photos; draw() }).catch(() => { }) } paint(S.settings.theme); draw();
+  clearTimeout(timer); const was = S.profile; S = await api('state'); if (prof !== S.profile) setProf(S.profile); if (was !== undefined && was !== S.profile) { view = 'all'; lastSource = ''; shown = 60; photos = []; api('scan').then(r => { photos = r.photos; draw() }).catch(() => { }) } paint(S.settings.theme); draw();
   if (S.items.some(v => v.status === 'pending') || Object.values(S.jobs).some(j => j.state !== 'error')) timer = setTimeout(() => refresh().catch(() => { }), 2500);
 }
 function paint(theme) {
@@ -78,7 +80,7 @@ function show(title, ...parts) { $('sheetBody').replaceChildren(el('h2', '', tit
 const row = (text, fn, right) => { const b = btn('', () => { sheet.close(); fn() }, 'row'); b.append(text); if (right != null) b.append(el('span', '', right)); return b };
 $('more').onclick = () => {
   const tags = new Map(); S.items.forEach(v => v.tags.forEach(t => { const k = t.toLowerCase(), h = tags.get(k) || [t, 0]; h[1]++; tags.set(k, h) }));
-  show('Library', ...(S.profiles?.length > 1 ? [el('h3', '', 'Profile'), ...S.profiles.map(p => row((p.id === S.profile ? '✓ ' : '') + p.name, () => { if (p.id !== S.profile) act('profile', { id: p.id }, p.name) }))] : []), el('h3', '', 'Playlists'), ...S.playlists.map(p => row(p.name, () => go('pl:' + p.id), p.refs.length)), row('New playlist…', () => newPlaylist([])),
+  show('Library', ...(S.profiles?.length > 1 ? [el('h3', '', 'Profile'), ...S.profiles.map(p => row((p.id === S.profile ? '✓ ' : '') + p.name, () => { if (p.id !== S.profile) { sheet.close(); setProf(p.id); refresh().catch(e => toast(e.message)) } }))] : []), el('h3', '', 'Playlists'), ...S.playlists.map(p => row(p.name, () => go('pl:' + p.id), p.refs.length)), row('New playlist…', () => newPlaylist([])),
     ...(tags.size ? [el('h3', '', 'Tags'), ...[...tags.values()].sort((a, b) => a[0].localeCompare(b[0])).map(([t, n]) => row(t, () => go('tag:' + t), n))] : []),
     el('h3', '', 'App'), row('Refresh', () => refresh().then(() => toast('Up to date')).catch(e => toast(e.message))), row('Lock', async () => { await api('lock').catch(() => { }); gate() }));
 };

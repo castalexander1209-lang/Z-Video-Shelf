@@ -200,3 +200,7 @@ input.number{width:96px}
 .bar .turn{touch-action:none}.panel.turning{outline:2px dashed #fff8}.panel.turning .ctl{opacity:0!important}
 input.strength{width:180px;padding:0;accent-color:var(--go)}
 .edHold.see,#viewer.cut #viewImg{background:repeating-conic-gradient(#b9c0be 0 25%,#dfe4e2 0 50%) 0 0/22px 22px}#editDlg .check{display:flex;gap:9px;align-items:center;font-weight:400;font-size:14.5px}#editDlg .check input{width:auto;margin:0}
+#grid.photos,#grid.pictures{display:flex;flex-wrap:wrap;gap:6px}#grid.photos::after,#grid.pictures::after{content:"";flex:1000 1 0}
+#grid.photos>.card,#grid.pictures>.card{flex:var(--r) 1 calc(var(--size)*.72*var(--r));width:auto;min-width:0;aspect-ratio:var(--r);contain-intrinsic-size:none}
+#grid.pictures .pic{height:100%;aspect-ratio:auto}#grid.photos .pic img,#grid.pictures .pic img,#grid.photos>.pic img{object-fit:cover}
+#grid.details{display:flex;gap:18px;align-items:flex-start}.lane{flex:1;min-width:0;display:flex;flex-direction:column;gap:18px}.details .pic[data-shape]{aspect-ratio:var(--r)}.details .pic img.tall{object-fit:cover}
