@@ -1749,7 +1749,7 @@ def do_layout(body):
     # cx and cy are its middle in real pixels, which tells which monitor it was on.
     screens = [{k: float(s[k]) for k in ("x", "y", "w", "h", "cx", "cy") if k in "xywh" or s.get(k) is not None} for s in body.get("screens", [])[:8]]
     if not panels:
-        raise Problem("There is nothing in the workspace to save.")
+        raise Problem("There is nothing on the page to save.")
     with lock:
         same = next((l for l in mine("layouts") if l["name"].lower() == name.lower()), None)
         if same:
@@ -1767,7 +1767,7 @@ def do_rename_layout(body):
     with lock:
         l = find(body.get("id"), "layouts")
         if any(o is not l and o["name"].lower() == name.lower() for o in mine("layouts")):
-            raise Problem("Another saved workspace already has that name.")
+            raise Problem("Another saved page already has that name.")
         l["name"] = name
         save()
     return {"ok": True}
@@ -1936,6 +1936,8 @@ def do_settings(body):
             db["settings"]["bg"] = body["bg"]
         if body.get("bgTol") in range(1, 101):
             db["settings"]["bgTol"] = int(body["bgTol"])
+        if isinstance(body.get("front"), bool):
+            db["settings"]["front"] = body["front"]
         if isinstance(body.get("cardColors"), bool):
             db["settings"]["cardColors"] = body["cardColors"]
         if isinstance(body.get("dblclick"), bool):
@@ -2717,6 +2719,17 @@ def already_running(port):
 
 
 APP_ID = "ZVideoShelf.App"
+def room(r):
+    return max(0, r[2] - r[0]) * max(0, r[3] - r[1])
+
+
+def front_page(hwnd, places):
+    """Whether a window is clearly smaller than another that it is over."""
+    a = places[hwnd]
+    return any(h != hwnd and room(a) < .85 * room(b) and min(a[2], b[2]) - max(a[0], b[0]) > 20 and min(a[3], b[3]) - max(a[1], b[1]) > 20
+               for h, b in places.items())
+
+
 def share_monitors(points, monitors):
     """Which monitor each window goes on: the nearest, but each its own while there are enough."""
     if not monitors or not points:
@@ -2730,7 +2743,7 @@ def share_monitors(points, monitors):
     return list(min(itertools.permutations(monitors[:6], len(points)), key=lambda ms: sum(map(far, points, ms))))
 
 
-WINDOW_TITLE = re.compile(r"(?:Workspace \d+(?:, screen \d+)? - )?Z Video Shelf")
+WINDOW_TITLE = re.compile(r"(?:(?:Page|Workspace) \d+(?:, screen \d+)? - )?Z Video Shelf")
 
 
 class Taskbar:
@@ -2824,6 +2837,61 @@ class Taskbar:
         finally:
             if before:
                 user.SetThreadDpiAwarenessContext(c.c_void_p(before))
+
+    def keep_front(self):
+        """A smaller page in front of a bigger one stays there when the bigger one is clicked, so things can be dragged onto it.
+
+        Only while one of our windows is in use. When another program is, ours go behind it as usual.
+        """
+        c, w, user = self.c, self.w, self.user
+        user.GetForegroundWindow.restype = w.HWND
+        user.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+        user.GetWindowLongW.argtypes = [w.HWND, c.c_int]
+        user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
+        user.IsIconic.argtypes = [w.HWND]
+        on_top = lambda hwnd: bool(user.GetWindowLongW(hwnd, -20) & 8)
+        put = lambda hwnd, after: user.SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x13)  # no move, no size, no activation
+
+        def rect(hwnd):
+            r = w.RECT()
+            user.GetWindowRect(hwnd, c.byref(r))
+            return r.left, r.top, r.right, r.bottom
+
+        front_ones, filled = set(), None
+        while True:
+            time.sleep(0.15)
+            try:
+                front = user.GetForegroundWindow()
+                if not front:
+                    continue
+                ours = [h for h in self.windows() if not user.IsIconic(h)]
+                # Also those left by an earlier run of the program, such as before an update.
+                front_ones = {h for h in front_ones if h in ours} | {h for h in ours if on_top(h)}
+                if front not in ours or db["settings"].get("front") is False:
+                    if not (front not in ours and on_top(front)):  # the taskbar and such cover nothing
+                        for h in front_ones:
+                            if on_top(h):
+                                put(h, -2 if front in ours else front)
+                    if front in ours:
+                        front_ones = set()
+                    continue
+                places = {h: rect(h) for h in ours}
+                full = places[front] in self.monitors()
+                if full and filled != front:  # going full screen is meant to cover the rest
+                    for h in front_ones - {front}:
+                        put(h, front)
+                    front_ones = set()
+                filled = front if full else None
+                if front_page(front, places):
+                    front_ones.add(front)
+                front_ones = {h for h in front_ones if front_page(h, places)}
+                for h in sorted(ours, key=lambda h: -room(places[h])):
+                    if h in front_ones and not on_top(h):
+                        put(h, -1)
+                    elif h not in front_ones and on_top(h):
+                        put(h, -2)
+            except Exception:
+                time.sleep(2)
 
     def monitors(self):
         """Every monitor's place in real pixels: left, top, right, bottom."""
@@ -2977,6 +3045,7 @@ def do_close_window(body):
 def brand_windows():
     try:
         taskbar.append(Taskbar())
+        threading.Thread(target=taskbar[0].keep_front, daemon=True).start()
         taskbar[0].watch()
     except Exception:
         pass  # only the icon is affected
