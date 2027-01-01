@@ -1,5 +1,10 @@
 # What changed
 
+## 1.14.0
+
+- Crop, turn, mirror, straighten and adjust pictures and videos: **⋯ > Crop and edit**. It is kept with the item and the file itself stays as it is. A changed picture can also be saved as a new one
+- Switching to another profile and back brings back what was open in the workspace, and the section you were in
+
 ## 1.13.0
 
 - Profiles: separate libraries, each with its own items, playlists, tags, photo folders and saved workspaces. The button at the top of the side menu switches, adds and renames them. Everything from before is in the first one

@@ -12,9 +12,15 @@ If a card has no picture or title, choose **Try again**, or fill it in with **Ed
 
 **X posts** show text at first; pictures appear once the download tools are installed. X keeps some posts from other apps, such as private and age-restricted ones. Those can't be previewed or played here, but **Open the website** opens them. The same goes for some Reddit posts.
 
+## Editing pictures and videos
+
+Choose **⋯ > Crop and edit** on a player, **More > Crop and edit** on a picture's card, or **Crop and edit** while viewing a photo. You can crop freely or to a shape, turn, mirror and straighten, and change brightness, contrast, color, warmth, sharpness and blur. Double-click a slider to put it back.
+
+**Save** keeps the changes with the item and leaves the file as it is, so **Start over** always brings back the original. **Save as a new picture** makes a separate file. Videos that play in a website's own player can't be cropped; switch to the app's player first.
+
 ## Profiles
 
-A profile is a library of its own, with its own items, playlists, tags, photo folders and saved workspaces. The button under the app's name shows the one in use. Click it to switch, add or rename. To move items to another profile, use **More** on a card, or **Select** and then **Move to profile**. Settings and the password are the same for all of them, so a profile does not hide anything from someone who can open the app.
+A profile is a library of its own, with its own items, playlists, tags, photo folders and saved workspaces. The button under the app's name shows the one in use. Click it to switch, add or rename. Each window remembers what it had open in each profile until the app is closed. To move items to another profile, use **More** on a card, or **Select** and then **Move to profile**. Settings and the password are the same for all of them, so a profile does not hide anything from someone who can open the app.
 
 ## Finding and organizing
 

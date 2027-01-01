@@ -73,7 +73,7 @@ class Problem(Exception):
 
 ITEM = {"url": "", "site": "", "note": "", "title": "", "description": "", "author": "", "thumb": "",
         "status": "ready", "added": 0, "kind": "video", "tags": [], "fav": False, "watched": False,
-        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0, "looked": 0, "color": 100}
+        "file": "", "linked": False, "embed": None, "clipOf": "", "start": 0, "end": 0, "looked": 0, "color": 100, "edit": None}
 
 
 def load():
@@ -1248,7 +1248,7 @@ def do_clip(body):
             raise Problem("Download this first, then make clips from it.")
         v = dict(ITEM, id=uuid.uuid4().hex, url=src["url"], site=src["site"], author=src["author"], kind=src["kind"],
                  title=str(body.get("title", "")).strip()[:200] or src["title"] + " (clip)", tags=list(src["tags"]),
-                 added=int(time.time()), clipOf=src["id"], start=start, end=end, profile=src.get("profile", ""),
+                 added=int(time.time()), clipOf=src["id"], start=start, end=end, profile=src.get("profile", ""), edit=src["edit"], color=src["color"],
                  thumb=src["thumb"] if src["kind"] == "audio" else "")
         start_clip(v)
         db["items"].insert(0, v)
@@ -1746,6 +1746,50 @@ def do_delete_layout(body):
     return {"ok": True}
 
 
+# Lowest, highest and usual value of each adjustment.
+ADJUST = {"light": (30, 170, 100), "contrast": (30, 170, 100), "warm": (-100, 100, 0), "sharp": (0, 100, 0), "blur": (0, 100, 0), "tilt": (-45, 45, 0)}
+
+
+def clean_edit(e):
+    """How a picture or video is to be shown. None when that is as it is."""
+    out = {}
+    for k, (low, high, usual) in ADJUST.items():
+        n = e.get(k)
+        if isinstance(n, (int, float)) and low <= n <= high and n != usual:
+            out[k] = n
+    if e.get("rot") in (90, 180, 270):
+        out["rot"] = e["rot"]
+    for k in ("fx", "fy"):
+        if e.get(k) == -1:
+            out[k] = -1
+    c = e.get("crop")
+    if isinstance(c, dict) and all(isinstance(c.get(k), (int, float)) for k in "xywh"):
+        x, y = min(max(c["x"], 0), .98), min(max(c["y"], 0), .98)
+        w, h = min(max(c["w"], .02), 1 - x), min(max(c["h"], .02), 1 - y)
+        if w < .999 or h < .999:
+            out["crop"] = {"x": x, "y": y, "w": w, "h": h}
+    return out or None
+
+
+def do_edit(body):
+    """Keep how something is cropped and adjusted. The file itself never changes."""
+    ref, e = str(body.get("ref", "")), body.get("edit") if isinstance(body.get("edit"), dict) else {}
+    color = e.get("color") if isinstance(e.get("color"), (int, float)) and 0 <= e["color"] <= 200 else 100
+    with lock:
+        if ref.startswith("v:"):
+            find(ref[2:]).update(edit=clean_edit(e), color=color)
+        elif photos.get(ref[2:]):
+            kept = dict(clean_edit(e) or {}, **({"color": color} if color != 100 else {}))
+            edits = db.setdefault("photoEdits", {})
+            edits.pop(ref[2:], None)
+            if kept:
+                edits[ref[2:]] = kept
+        else:
+            raise Problem("That picture can't be found.")
+        save()
+    return {"ok": True}
+
+
 def do_profile(body):
     """Switch to a profile, or make, rename or delete one, or move items to one."""
     with lock:
@@ -1876,7 +1920,7 @@ def do_state(body):
                  for v in mine("items")]
         # Copied as text while locked, so nothing changes halfway through sending it.
         return json.loads(json.dumps({"items": items, "playlists": mine("playlists"), "layouts": mine("layouts"), "folders": db["folders"],
-                "profile": db["profile"], "profiles": [{"id": p["id"], "name": p["name"]} for p in db["profiles"]],
+                "photoEdits": db.get("photoEdits", {}), "profile": db["profile"], "profiles": [{"id": p["id"], "name": p["name"]} for p in db["profiles"]],
                 "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
                 "version": current_version(), "phone": dict(phone, on=bool(db["settings"].get("phone")), host=(db["settings"].get("phone") or {}).get("host", ""),
                                                            installed=bool(tailscale()), startup=WINDOWS and os.path.exists(startup_shortcut())), "players": len(extra_players()), "signin": signin_ready() and db["settings"]["signin"] or "off", "hasPassword": bool(password_record().get("hash"))}))
@@ -2206,7 +2250,7 @@ ACTIONS = {"/api/" + k: f for k, f in {
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
-    "delete-playlist": do_delete_playlist, "profile": do_profile, "layout": do_layout, "delete-layout": do_delete_layout, "rename-layout": do_rename_layout,
+    "delete-playlist": do_delete_playlist, "profile": do_profile, "edit": do_edit, "layout": do_layout, "delete-layout": do_delete_layout, "rename-layout": do_rename_layout,
     "settings": do_settings, "open-downloads": do_open_downloads, "import": do_import, "window": do_window, "handoff": do_handoff,
     "password": do_password, "lock": do_lock}.items()}
 
