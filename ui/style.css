@@ -196,3 +196,11 @@ input.number{width:96px}
 .shTile{position:relative;min-width:0;cursor:grab}.shTile .pic{display:block;width:100%;aspect-ratio:1;border:0;padding:0;border-radius:8px;overflow:hidden;background:var(--hole);font-size:12.5px;cursor:inherit}.shTile .pic img{width:100%;height:100%;object-fit:cover;display:block}.shTile>span{display:block;font-size:12.5px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
 .shTile .off{position:absolute;top:4px;right:4px;border:0;border-radius:6px;background:#000b;color:#fff;font-size:12px;padding:3px 7px;opacity:0}.shTile:hover .off,.shTile .off:focus-visible{opacity:1}.shTile.before{box-shadow:-4px 0 0 var(--go)}
 #viewActs [aria-pressed=true]{outline:2px solid var(--go);outline-offset:-2px}
+.cutting{position:absolute;outline:2px solid #fff;box-shadow:0 0 0 9999px #000a;pointer-events:none;z-index:3}#stage.cropping,#stage.cropping .panel{cursor:crosshair}#stage.cropping .bar,#stage.cropping .ctl{opacity:0!important}
+.bar .turn{touch-action:none}.panel.turning{outline:2px dashed #fff8}.panel.turning .ctl{opacity:0!important}
+input.strength{width:180px;padding:0;accent-color:var(--go)}
+.edHold.see,#viewer.cut #viewImg{background:repeating-conic-gradient(#b9c0be 0 25%,#dfe4e2 0 50%) 0 0/22px 22px}#editDlg .check{display:flex;gap:9px;align-items:center;font-weight:400;font-size:14.5px}#editDlg .check input{width:auto;margin:0}
+#grid.photos,#grid.pictures{display:flex;flex-wrap:wrap;gap:6px}#grid.photos::after,#grid.pictures::after{content:"";flex:1000 1 0}
+#grid.photos>.card,#grid.pictures>.card{flex:var(--r) 1 calc(var(--size)*.72*var(--r));width:auto;min-width:0;aspect-ratio:var(--r);contain-intrinsic-size:none}
+#grid.pictures .pic{height:100%;aspect-ratio:auto}#grid.photos .pic img,#grid.pictures .pic img,#grid.photos>.pic img{object-fit:cover}
+#grid.details{display:flex;gap:18px;align-items:flex-start}.lane{flex:1;min-width:0;display:flex;flex-direction:column;gap:18px}.details .pic[data-shape]{aspect-ratio:var(--r)}.details .pic img.tall{object-fit:cover}

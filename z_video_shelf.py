@@ -55,8 +55,9 @@ REPO = "castalexander1209-lang/Z-Video-Shelf"
 NO_WINDOW = 0x08000000 if WINDOWS else 0
 
 lock = threading.RLock()
-# Each profile is a library of its own. Everything in the lists says which one it is in, and "folders" are those of
-# the profile in use. The first one has no id, so a library from before there were profiles is all in it.
+# Each profile is a library of its own, and everything in the lists says which one it is in. The first one has no id, so
+# a library from before there were profiles is all in it. Every window says which one it is for; "profile" is the one
+# used last, for a window that is opened next. "folders" is only from older versions.
 db = {"version": 3, "items": [], "playlists": [], "layouts": [], "folders": [],
       "profile": "", "profiles": [{"id": "", "name": "Main", "folders": []}],
       "settings": {"downloadDir": os.path.join(BASE, "downloads"), "quality": 1080}}
@@ -117,6 +118,9 @@ def load():
                 pass
     for v in everything():
         v.setdefault("profile", "")
+    here_too = this_profile().setdefault("folders", [])
+    here_too += [f for f in db["folders"] if f not in here_too]
+    db["folders"] = []
     used = {v["thumb"] for v in db["items"]}
     for name in os.listdir(THUMBS):
         if name not in used:
@@ -126,19 +130,34 @@ def load():
 changes = [0]  # goes up with every save, so open windows know when a phone changed something
 
 
+asked = threading.local()
+
+
+def using():
+    """The profile that the window asking is for."""
+    want = getattr(asked, "profile", None)
+    ids = [p["id"] for p in db["profiles"]]
+    return want if want in ids else db["profile"] if db["profile"] in ids else ids[0]
+
+
+def this_profile():
+    return next(p for p in db["profiles"] if p["id"] == using())
+
+
 def everything():
     return db["items"] + db["playlists"] + db["layouts"]
 
 
 def mine(where):
     """What the profile in use has."""
-    return [v for v in db[where] if v.get("profile", "") == db["profile"]]
+    now = using()
+    return [v for v in db[where] if v.get("profile", "") == now]
 
 
 def save():
     changes[0] += 1
     for v in everything():
-        v.setdefault("profile", db["profile"])  # new things belong to the profile in use
+        v.setdefault("profile", using())  # new things belong to the profile in use
     tmp = DB + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(db, f, ensure_ascii=False, indent=1)
@@ -198,8 +217,7 @@ def import_old(folder):
 
 def shelf():
     """Things set aside in the profile in use. It works like a playlist that is always there."""
-    now = next(p for p in db["profiles"] if p["id"] == db["profile"])
-    return now.setdefault("shelf", {"id": "shelf", "name": "Shelf", "refs": []})
+    return this_profile().setdefault("shelf", {"id": "shelf", "name": "Shelf", "refs": []})
 
 
 def find(vid, where="items"):
@@ -1370,7 +1388,8 @@ def do_delete_file(body):
         v = find(body.get("id"))
         if v["linked"]:
             raise Problem("This is your own file, so the app won't delete it.")
-        if v["file"] and os.path.exists(v["file"]):
+        shared = any(o is not v and o["file"] == v["file"] for o in db["items"])  # a copy in another profile uses it too
+        if v["file"] and not shared and os.path.exists(v["file"]):
             try:
                 os.remove(v["file"])
             except OSError:
@@ -1391,7 +1410,7 @@ photos = {}
 def scan_photos():
     found = {}
     with lock:
-        folders = list(db["folders"])
+        folders = list(dict.fromkeys(f for p in db["profiles"] for f in p.get("folders", [])))
     for root in folders:
         for path, dirs, names in os.walk(root):
             dirs[:] = [d for d in dirs if not d.startswith((".", "$"))]
@@ -1403,15 +1422,17 @@ def scan_photos():
                     except OSError:
                         continue
                     pid = hashlib.sha1(os.path.normcase(full).encode("utf-8", "replace")).hexdigest()[:32]
-                    found[pid] = {"id": pid, "name": n, "folder": root, "when": when, "path": full}
+                    found.setdefault(pid, {"id": pid, "name": n, "folders": [], "when": when, "path": full})["folders"].append(root)
     photos.clear()
     photos.update(found)
 
 
 def photo_list():
     made = set(os.listdir(PHOTO_THUMBS))
-    rows = sorted(list(photos.values()), key=lambda p: (-p["when"], p["name"]))
-    return [{"id": p["id"], "name": p["name"], "folder": p["folder"], "when": p["when"],
+    with lock:
+        own = set(this_profile().get("folders", []))
+    rows = sorted((p for p in list(photos.values()) if own.intersection(p["folders"])), key=lambda p: (-p["when"], p["name"]))
+    return [{"id": p["id"], "name": p["name"], "folder": next(f for f in p["folders"] if f in own), "when": p["when"],
              "small": "%s-%d.jpg" % (p["id"], p["when"]) in made} for p in rows]
 
 
@@ -1506,15 +1527,16 @@ def folder_arg(body):
 def do_add_folder(body):
     path = folder_arg(body)
     with lock:
-        if path not in db["folders"]:
-            db["folders"].append(path)
+        folders = this_profile().setdefault("folders", [])
+        if path not in folders:
+            folders.append(path)
             save()
     return do_scan({})
 
 
 def do_remove_folder(body):
     with lock:
-        db["folders"] = [f for f in db["folders"] if f != body.get("path")]
+        this_profile()["folders"] = [f for f in this_profile().get("folders", []) if f != body.get("path")]
         save()
     return do_scan({})
 
@@ -1720,6 +1742,8 @@ def do_layout(body):
             if isinstance(sound, dict):
                 panels[-1]["sound"] = {"volume": min(max(float(sound.get("volume", 1)), 0), 1), "muted": bool(sound.get("muted"))}
             panels[-1]["loop"] = "off" if p.get("loop") == "off" else bool(p.get("loop"))  # False = whatever the setting says
+            angle = float(p.get("angle") or 0)
+            panels[-1]["angle"] = angle % 360 if abs(angle) < 1e6 else 0
             panels[-1]["rate"] = min(max(float(p.get("rate") or 1), 0.25), 4)
     # One entry for each window the layout covers: where it was on the desktop.
     # cx and cy are its middle in real pixels, which tells which monitor it was on.
@@ -1772,6 +1796,12 @@ def clean_edit(e):
     for k in ("fx", "fy"):
         if e.get(k) == -1:
             out[k] = -1
+    if e.get("bg") in ("keep", "white", "black"):
+        out["bg"] = e["bg"]
+    if isinstance(e.get("bgTol"), (int, float)) and 1 <= e["bgTol"] <= 100:
+        out["bgTol"] = e["bgTol"]
+    if e.get("bgAll") is True:
+        out["bgAll"] = True
     c = e.get("crop")
     if isinstance(c, dict) and all(isinstance(c.get(k), (int, float)) for k in "xywh"):
         x, y = min(max(c["x"], 0), .98), min(max(c["y"], 0), .98)
@@ -1818,7 +1848,7 @@ def do_profile(body):
             profile(body.get("id"))["name"] = name
         elif what == "delete":
             p = profile(body.get("id"))
-            if p["id"] == db["profile"]:
+            if p["id"] == using():
                 raise Problem("Switch to another profile first.")
             if any(v.get("profile", "") == p["id"] for v in db["items"]):
                 raise Problem("That profile still has items in it. Move or remove them first.")
@@ -1840,12 +1870,52 @@ def do_profile(body):
                 db["profiles"].append(to)
             else:
                 to = profile(body.get("id"))
-            if to["id"] != db["profile"]:
-                save()  # anything new still belongs to the one being left
-                profile(db["profile"])["folders"] = db["folders"]
-                db["folders"], db["profile"] = list(to.get("folders", [])), to["id"]
+            db["profile"] = to["id"]
+            save()
+            return {"id": to["id"]}
         save()
     return {"ok": True}
+
+
+def do_adopt(body):
+    """Copy things from other profiles into this one. A copy uses the same file."""
+    now, places, source, fresh = using(), {}, "", []
+    with lock:
+        names = {p["id"]: p["name"] for p in db["profiles"]}
+        for ref in refs_arg(body)[:200]:
+            if ref.startswith("p:"):
+                p = photos.get(ref[2:])
+                if not p:
+                    continue
+                if set(p["folders"]) & set(this_profile().get("folders", [])):
+                    places[ref] = ref
+                    continue
+                have = next((v for v in mine("items") if v["file"] and os.path.normcase(v["file"]) == os.path.normcase(p["path"])), None)
+                vid = have["id"] if have else (add_files([p["path"]], True)["ids"] or [None])[0]
+                if vid:
+                    places[ref] = "v:" + vid
+                    kept = db.get("photoEdits", {}).get(ref[2:])
+                    if kept and not have:
+                        find(vid).update(edit=clean_edit(kept), color=kept.get("color", 100))
+                continue
+            v = next((v for v in db["items"] if v["id"] == ref[2:]), None)
+            if not v:
+                continue
+            if v.get("profile", "") == now:
+                places[ref] = ref
+                continue
+            source = names.get(v.get("profile", ""), "")
+            have = next((o for o in mine("items") if (v["file"] and o["file"] == v["file"]) or
+                         (v["url"] and not v["clipOf"] and not o["clipOf"] and o["url"] and same_key(o["url"]) == same_key(v["url"]))), None)
+            if not have:
+                have = dict(v, id=uuid.uuid4().hex, profile=now, added=int(time.time()), tags=list(v["tags"]), fav=False, watched=False)
+                db["items"].insert(0, have)
+                fresh.append(v["id"])
+                if have["status"] == "pending":
+                    pool.submit(fetch_preview, have["id"])
+            places[ref] = "v:" + have["id"]
+        save()
+    return {"places": places, "from": source, "copied": fresh}
 
 
 def do_settings(body):
@@ -1862,6 +1932,10 @@ def do_settings(body):
             db["settings"]["fits"] = int(body["fits"])
         if isinstance(body.get("loop"), bool):
             db["settings"]["loop"] = body["loop"]
+        if body.get("bg") in ("off", "white", "black", "both"):
+            db["settings"]["bg"] = body["bg"]
+        if body.get("bgTol") in range(1, 101):
+            db["settings"]["bgTol"] = int(body["bgTol"])
         if isinstance(body.get("cardColors"), bool):
             db["settings"]["cardColors"] = body["cardColors"]
         if isinstance(body.get("dblclick"), bool):
@@ -1914,7 +1988,8 @@ handoffs = {}
 def do_window(body):
     """Open another app window, passing along what its workspace should show."""
     token = secrets.token_hex(8)
-    handoffs[token] = dict({k: body[k] for k in ("as", "bounds", "layout") if body.get(k)}, panels=body.get("panels", [])[:40])
+    handoffs[token] = dict({k: body[k] for k in ("as", "bounds", "layout", "home") if body.get(k)}, panels=body.get("panels", [])[:40],
+                           profile=body.get("profile", using()))
     url = "http://127.0.0.1:%d/?w=%s" % (serving[0], token)
     open_window(url)
     return {"url": url}
@@ -1929,8 +2004,8 @@ def do_state(body):
         items = [dict({k: v[k] for k in v if k not in ("file", "embed")}, hasFile=bool(v["file"]) and os.path.isfile(v["file"]), image=is_image(v))
                  for v in mine("items")]
         # Copied as text while locked, so nothing changes halfway through sending it.
-        return json.loads(json.dumps({"items": items, "playlists": mine("playlists"), "shelf": shelf(), "layouts": mine("layouts"), "folders": db["folders"],
-                "photoEdits": db.get("photoEdits", {}), "profile": db["profile"], "profiles": [{"id": p["id"], "name": p["name"]} for p in db["profiles"]],
+        return json.loads(json.dumps({"items": items, "playlists": mine("playlists"), "shelf": shelf(), "layouts": mine("layouts"), "folders": this_profile().get("folders", []),
+                "photoEdits": db.get("photoEdits", {}), "profile": using(), "profiles": [{"id": p["id"], "name": p["name"]} for p in db["profiles"]],
                 "settings": db["settings"], "jobs": jobs, "tools": dict(tools, ready=tools_ready()),
                 "version": current_version(), "phone": dict(phone, on=bool(db["settings"].get("phone")), host=(db["settings"].get("phone") or {}).get("host", ""),
                                                            installed=bool(tailscale()), startup=WINDOWS and os.path.exists(startup_shortcut())), "players": len(extra_players()), "signin": signin_ready() and db["settings"]["signin"] or "off", "hasPassword": bool(password_record().get("hash"))}))
@@ -2260,7 +2335,7 @@ ACTIONS = {"/api/" + k: f for k, f in {
     "delete-file": do_delete_file, "players": do_players, "check-update": do_check_update,
     "update-app": do_update_app, "clip": do_clip, "remake": do_remake, "scan": do_scan, "photo-thumb": do_photo_thumb, "pick": do_pick, "pick-files": do_pick_files, "add-paths": do_add_paths,
     "add-folder": do_add_folder, "remove-folder": do_remove_folder, "playlist": do_playlist,
-    "delete-playlist": do_delete_playlist, "profile": do_profile, "edit": do_edit, "layout": do_layout, "delete-layout": do_delete_layout, "rename-layout": do_rename_layout,
+    "delete-playlist": do_delete_playlist, "profile": do_profile, "adopt": do_adopt, "edit": do_edit, "layout": do_layout, "delete-layout": do_delete_layout, "rename-layout": do_rename_layout,
     "settings": do_settings, "open-downloads": do_open_downloads, "import": do_import, "window": do_window, "handoff": do_handoff,
     "password": do_password, "lock": do_lock}.items()}
 
@@ -2483,6 +2558,8 @@ class Handler(BaseHTTPRequestHandler):
                 windows["since"] = time.time()
 
     def do_POST(self):
+        want = self.headers.get("X-Profile")
+        asked.profile = "" if want == "main" else want
         try:
             self.route_post()
         except (ConnectionError, TimeoutError):
